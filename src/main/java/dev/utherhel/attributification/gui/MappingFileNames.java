@@ -77,8 +77,10 @@ public final class MappingFileNames {
         );
     }
 
+    /** A namespace may contain dots, but not start or end with one: {@code ".."} would leave the data folder. */
     public static boolean isValidNamespace(String namespace) {
         if (namespace == null || namespace.isEmpty()) return false;
+        if (namespace.charAt(0) == '.' || namespace.charAt(namespace.length() - 1) == '.') return false;
         for (int i = 0; i < namespace.length(); i++) {
             char c = namespace.charAt(i);
             if (!isNameCharValid(c) && c != '.') return false;

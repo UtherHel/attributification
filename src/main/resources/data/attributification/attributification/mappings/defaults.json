@@ -116,7 +116,10 @@
     },
     {
       "source": "spell_power:critical_damage",
-      "target": "attributeslib:crit_damage",
+      "targets": [
+        "attributeslib:crit_damage",
+        "apothic_attributes:crit_damage"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 100.0,
       "mode": "bidirectional",
@@ -125,7 +128,10 @@
     },
     {
       "source": "spell_power:critical_chance",
-      "target": "attributeslib:crit_chance",
+      "targets": [
+        "attributeslib:crit_chance",
+        "apothic_attributes:crit_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 100.0,
       "mode": "bidirectional",
@@ -134,7 +140,10 @@
     },
     {
       "source": "ranged_weapon:haste",
-      "target": "attributeslib:draw_speed",
+      "targets": [
+        "attributeslib:draw_speed",
+        "apothic_attributes:draw_speed"
+      ],
       "equivalence": 100.0,
       "conversionEquivalence": 0.0,
       "mode": "onlyVisualChange",
@@ -143,7 +152,10 @@
     },
     {
       "source": "ranged_weapon:damage",
-      "target": "attributeslib:arrow_damage",
+      "targets": [
+        "attributeslib:arrow_damage",
+        "apothic_attributes:arrow_damage"
+      ],
       "equivalence": 0.0,
       "conversionEquivalence": 100.0,
       "mode": "unidirectional",
@@ -151,7 +163,10 @@
       "operationConversion": "ADDITION_TO_MULTIPLY_TOTAL"
     },
     {
-      "source": "eidolon:chanting_speed",
+      "sources": [
+        "eidolon:chanting_speed",
+        "eidolon_repraised:chanting_speed"
+      ],
       "target": "irons_spellbooks:cast_time_reduction",
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
@@ -160,7 +175,10 @@
       "operationConversion": "DEFAULT"
     },
     {
-      "source": "eidolon:magic_power",
+      "sources": [
+        "eidolon:magic_power",
+        "eidolon_repraised:magic_power"
+      ],
       "target": "irons_spellbooks:spell_power",
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
@@ -169,8 +187,14 @@
       "operationConversion": "DEFAULT"
     },
     {
-      "source": "more_rpg_classes:lifesteal_modifier",
-      "target": "attributeslib:life_steal",
+      "sources": [
+        "more_rpg_classes:lifesteal_modifier",
+        "mrpg_lib:lifesteal_modifier"
+      ],
+      "targets": [
+        "attributeslib:life_steal",
+        "apothic_attributes:life_steal"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -179,7 +203,10 @@
     },
     {
       "source": "obscure_api:critical_hit",
-      "target": "attributeslib:crit_chance",
+      "targets": [
+        "attributeslib:crit_chance",
+        "apothic_attributes:crit_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -188,7 +215,10 @@
     },
     {
       "source": "obscure_api:critical_damage",
-      "target": "attributeslib:crit_damage",
+      "targets": [
+        "attributeslib:crit_damage",
+        "apothic_attributes:crit_damage"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -197,7 +227,10 @@
     },
     {
       "source": "obscure_api:dodge",
-      "target": "attributeslib:dodge_chance",
+      "targets": [
+        "attributeslib:dodge_chance",
+        "apothic_attributes:dodge_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -206,7 +239,10 @@
     },
     {
       "source": "obscure_api:penetration",
-      "target": "attributeslib:armor_pierce",
+      "targets": [
+        "attributeslib:armor_pierce",
+        "apothic_attributes:armor_pierce"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -215,7 +251,10 @@
     },
     {
       "source": "obscure_api:healing_power",
-      "target": "attributeslib:healing_received",
+      "targets": [
+        "attributeslib:healing_received",
+        "apothic_attributes:healing_received"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -224,7 +263,10 @@
     },
     {
       "source": "turtlecore:critical_damage",
-      "target": "attributeslib:crit_damage",
+      "targets": [
+        "attributeslib:crit_damage",
+        "apothic_attributes:crit_damage"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -233,7 +275,10 @@
     },
     {
       "source": "turtlecore:critical_chance",
-      "target": "attributeslib:crit_chance",
+      "targets": [
+        "attributeslib:crit_chance",
+        "apothic_attributes:crit_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -242,7 +287,10 @@
     },
     {
       "source": "turtlecore:dodge_chance",
-      "target": "attributeslib:dodge_chance",
+      "targets": [
+        "attributeslib:dodge_chance",
+        "apothic_attributes:dodge_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -251,7 +299,10 @@
     },
     {
       "source": "turtlecore:life_steal",
-      "target": "attributeslib:life_steal",
+      "targets": [
+        "attributeslib:life_steal",
+        "apothic_attributes:life_steal"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -260,7 +311,10 @@
     },
     {
       "source": "turtlecore:armor_penetration",
-      "target": "attributeslib:armor_pierce",
+      "targets": [
+        "attributeslib:armor_pierce",
+        "apothic_attributes:armor_pierce"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -269,7 +323,10 @@
     },
     {
       "source": "turtlecore:ranged_damage_bonus",
-      "target": "attributeslib:arrow_damage",
+      "targets": [
+        "attributeslib:arrow_damage",
+        "apothic_attributes:arrow_damage"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -278,7 +335,10 @@
     },
     {
       "source": "turtlecore:healing_effectiveness",
-      "target": "attributeslib:healing_received",
+      "targets": [
+        "attributeslib:healing_received",
+        "apothic_attributes:healing_received"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -296,7 +356,10 @@
     },
     {
       "source": "gtbcs_spell_lib:spell_crit_damage",
-      "target": "attributeslib:crit_damage",
+      "targets": [
+        "attributeslib:crit_damage",
+        "apothic_attributes:crit_damage"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",
@@ -305,7 +368,10 @@
     },
     {
       "source": "gtbcs_spell_lib:spell_crit_chance",
-      "target": "attributeslib:crit_chance",
+      "targets": [
+        "attributeslib:crit_chance",
+        "apothic_attributes:crit_chance"
+      ],
       "equivalence": 1.0,
       "conversionEquivalence": 0.0,
       "mode": "fullReplacement",

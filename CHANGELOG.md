@@ -1,4 +1,8 @@
-### Unreleased
+### 2.1.0
+- Mappings live in data packs: `data/<namespace>/attributification/mappings/<file>.json`. Ship them with a modpack, change them per world and apply them with `/reload`
+- Fzzy Config is no longer needed: the log level is in `config/attributification.json` (Fabric) or `config/attributification-common.toml` (Forge, NeoForge)
+- Upgrading from 2.0.x: `/attributification gui` finds the mappings of the old config file and converts them into the world's data pack when you ask
+- `/attributification gui` (operators): every mapping file in one list, an editor for each mapping and a search over all attributes
 - Minecraft 26.1, 26.2 and 26.3 support (Fabric and NeoForge)
 - Minecraft 1.20.2 - 1.21.11 support (Fabric: every release from 1.20; NeoForge: 1.20.3 - 1.20.6,
   1.21.1 - 1.21.5 and 1.21.7 - 1.21.11)
@@ -21,16 +25,9 @@
 - Fix: `debug.logLevel` was ignored, so every redirected attribute lookup and read was logged at
   INFO; info lines are written again only with `logLevel = ALL`
 - Removed unused modifier tracking that grew with every modifier added to a target attribute
-
-### 2.1.0
-- Move attribute mappings to datapacks — reload with /reload, ship or override like any datapack
-- Replace Fzzy Config with platform-native config (Fabric: JSON, NeoForge: TOML)
-- Add /attributification gui for browsing and editing mapping files in-game
-
-### 2.0.5.1
-- Fix tooltip conversion for unidirectional mappings
-- Add smart autocomplete for attribute IDs in config GUI
-- Add Russian translations for the config GUI
+- Fix: tooltips of unidirectional mappings were not converted
+- Fix: the mapping editor refuses file names that would leave the data pack folder
+- Russian translation
 
 ### 2.0.5
 - Add `subtractValue` field for mappings

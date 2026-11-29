@@ -75,13 +75,6 @@ public final class AttributificationFabricCommand {
                             Component.translatable("command.attributification.gui.opening"), true);
                         return 1;
                     }))
-                .then(literal("reload")
-                    .executes(ctx -> {
-                        Attributifaction.reloadAttributeUnifier();
-                        ctx.getSource().sendSuccess(() ->
-                            Component.literal("Reloaded " + Attributifaction.getConfig().getMappings().size() + " attribute mappings"), true);
-                        return 1;
-                    }))
         );
     }
 }

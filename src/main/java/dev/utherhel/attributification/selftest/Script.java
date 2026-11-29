@@ -17,7 +17,22 @@ public final class Script<C> {
         boolean tick(C ctx) throws Exception;
     }
 
-    record Entry<C>(String scene, Step<C> step) {
+    static final class Entry<C> {
+        private final String scene;
+        private final Step<C> step;
+
+        Entry(String scene, Step<C> step) {
+            this.scene = scene;
+            this.step = step;
+        }
+
+        String scene() {
+            return scene;
+        }
+
+        Step<C> step() {
+            return step;
+        }
     }
 
     final List<Entry<C>> steps = new ArrayList<>();
