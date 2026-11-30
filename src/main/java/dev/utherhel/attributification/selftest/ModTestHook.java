@@ -41,8 +41,7 @@ public final class ModTestHook {
                 Object fl = Class.forName("net.fabricmc.loader.api.FabricLoader").getMethod("getInstance").invoke(null);
                 return (boolean) fl.getClass().getMethod("isModLoaded", String.class).invoke(fl, id);
             }
-            Object list = modList();
-            return list != null && (boolean) list.getClass().getMethod("isLoaded", String.class).invoke(list, id);
+            return (boolean) modList("isLoaded", id);
         } catch (ReflectiveOperationException | LinkageError e) {
             return false;
         }
@@ -53,22 +52,23 @@ public final class ModTestHook {
             if (loader().equals("fabric") || loader().equals("quilt")) {
                 Object fl = Class.forName("net.fabricmc.loader.api.FabricLoader").getMethod("getInstance").invoke(null);
                 Optional<?> c = (Optional<?>) fl.getClass().getMethod("getModContainer", String.class).invoke(fl, id);
-                if (c.isEmpty()) return "";
+                if (!c.isPresent()) return "";
                 Object meta = call(c.get(), "getMetadata");
                 return String.valueOf(call(call(meta, "getVersion"), "getFriendlyString"));
             }
-            Object list = modList();
-            if (list == null) return "";
-            Optional<?> c = (Optional<?>) list.getClass().getMethod("getModContainerById", String.class).invoke(list, id);
-            return c.isEmpty() ? "" : String.valueOf(call(call(c.get(), "getModInfo"), "getVersion"));
+            Optional<?> c = (Optional<?>) modList("getModContainerById", id);
+            return !c.isPresent() ? "" : String.valueOf(call(call(c.get(), "getModInfo"), "getVersion"));
         } catch (ReflectiveOperationException | LinkageError e) {
             return "";
         }
     }
 
-    private static Object modList() throws ReflectiveOperationException {
-        String cls = loader().equals("neoforge") ? "net.neoforged.fml.ModList" : "net.minecraftforge.fml.ModList";
-        return Class.forName(cls).getMethod("get").invoke(null);
+    /** ModList.get().name(id); from Forge 26 ModList's methods are static. */
+    private static Object modList(String name, String id) throws ReflectiveOperationException {
+        Class<?> cls = Class.forName(loader().equals("neoforge") ? "net.neoforged.fml.ModList" : "net.minecraftforge.fml.ModList");
+        Method m = cls.getMethod(name, String.class);
+        Object list = java.lang.reflect.Modifier.isStatic(m.getModifiers()) ? null : cls.getMethod("get").invoke(null);
+        return m.invoke(list, id);
     }
 
     private static Object call(Object o, String name) throws ReflectiveOperationException {

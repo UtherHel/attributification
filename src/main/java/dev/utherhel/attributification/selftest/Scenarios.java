@@ -45,6 +45,15 @@ final class Scenarios {
                     + u.shouldUnify(spd);
             });
         }
+        if (s.scene("file_names")) {
+            s.check("editor_ids_stay_in_the_pack", srv -> {
+                for (String bad : new String[] {"../x.json", "./x.json", "a/../x.json", "ns./x.json", "a/b/x.json", "../../x"}) {
+                    if (dev.utherhel.attributification.gui.MappingFileNames.toValidId(bad) != null) return "accepted " + bad;
+                }
+                String ok = dev.utherhel.attributification.gui.MappingFileNames.toValidId("my.pack/my_file.json");
+                return "my.pack/my_file.json".equals(ok) ? null : "refused my.pack/my_file.json: " + ok;
+            });
+        }
         if (s.scene("modes")) {
             s.run(srv -> {
                 Probe.cmd(srv, "kill @e[type=!minecraft:player]",

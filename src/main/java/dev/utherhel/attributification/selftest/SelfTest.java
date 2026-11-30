@@ -4,7 +4,6 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -60,14 +59,14 @@ public final class SelfTest {
         ticks++;
         try {
             switch (state) {
-                case START -> {
+                case START: {
                     if (ticks < 20) return;
                     report = new Report("server");
                     boot(report);
                     if (!MODE.equals("boot")) TestCompat.command(server, "forceload add -16 -16 15 15");
                     if (MODE.equals("full")) {
                         script = new Script<>(report);
-                        script.waitTicks(20); // the force-loaded chunks load meanwhile
+                        script.waitTicks(60); // the force-loaded chunks and their entities load meanwhile (1.17: entities load later)
                         Scenarios.server(script);
                         state = State.RUN;
                     } else if (MODE.equals("mp")) {
@@ -75,8 +74,8 @@ public final class SelfTest {
                     } else {
                         finish(server);
                     }
-                }
-                case WAIT_PLAYERS -> {
+                } break;
+                case WAIT_PLAYERS: {
                     if (server.getPlayerList().getPlayerCount() < PLAYERS) {
                         joinedTicks = 0;
                         if (++waited > 20 * 240) {
@@ -90,8 +89,8 @@ public final class SelfTest {
                     script = new Script<>(report);
                     Scenarios.player(script);
                     state = State.RUN;
-                }
-                case RUN -> {
+                } break;
+                case RUN: {
                     if (script.tick(server)) {
                         if (MODE.equals("mp") && WAIT_CLIENT) {
                             waited = 0;
@@ -104,9 +103,9 @@ public final class SelfTest {
                             + script.index() + "/" + script.size() + ")");
                         finish(server);
                     }
-                }
-                case WAIT_CLIENT -> {
-                    if (java.nio.file.Files.exists(java.nio.file.Path.of(OUT, "client.done"))) {
+                } break;
+                case WAIT_CLIENT: {
+                    if (java.nio.file.Files.exists(java.nio.file.Paths.get(OUT, "client.done"))) {
                         finish(server);
                     } else if (server.getPlayerList().getPlayerCount() == 0) {
                         report.record("client_scenes", false, "the player left before the client finished its scenes");
@@ -115,9 +114,9 @@ public final class SelfTest {
                         report.record("client_scenes", false, "the client did not finish its scenes within 300 s");
                         finish(server);
                     }
-                }
-                default -> {
-                }
+                } break;
+                default: {
+                } break;
             }
         } catch (Throwable t) {
             if (report == null) report = new Report("server");
@@ -133,7 +132,7 @@ public final class SelfTest {
         String audit = ModTestHook.audit();
         r.record("boot/mixin_audit", audit == null, audit == null ? "every mixin of this side applied" : audit);
         for (String other : System.getProperty(ID + ".selftest.expect", "").split(",")) {
-            if (other.isBlank()) continue;
+            if (other.trim().isEmpty()) continue;
             r.record("boot/loaded_" + other, ModTestHook.isLoaded(other), other + " " + ModTestHook.version(other));
         }
     }
@@ -148,8 +147,8 @@ public final class SelfTest {
     private static void finish(MinecraftServer server) {
         state = State.DONE;
         report.write(OUT, MODE);
-        for (ServerPlayer p : List.copyOf(server.getPlayerList().getPlayers())) {
-            p.connection.disconnect(Component.literal("modtest done"));
+        for (ServerPlayer p : new java.util.ArrayList<>(server.getPlayerList().getPlayers())) {
+            TestCompat.command(server, "kick " + p.getScoreboardName() + " modtest done");
         }
         server.halt(false);
     }

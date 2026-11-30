@@ -38,10 +38,10 @@ public final class Report {
             + ",\"side\":" + quote(side) + ",\"mode\":" + quote(mode) + ",\"passed\":" + passed + ",\"failed\":" + failed
             + ",\"results\":[" + String.join(",", entries) + "]}\n";
         try {
-            Path dir = Path.of(out);
+            Path dir = java.nio.file.Paths.get(out);
             Files.createDirectories(dir);
             Path tmp = dir.resolve(side + ".json.tmp");
-            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            Files.write(tmp, (json).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             Files.move(tmp, dir.resolve(side + ".json"), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
             System.out.println("[ModTest] could not write results: " + e);
@@ -53,15 +53,15 @@ public final class Report {
         StringBuilder b = new StringBuilder("\"");
         for (char c : s.toCharArray()) {
             switch (c) {
-                case '"' -> b.append("\\\"");
-                case '\\' -> b.append("\\\\");
-                case '\n' -> b.append("\\n");
-                case '\r' -> b.append("\\r");
-                case '\t' -> b.append("\\t");
-                default -> {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                default: {
                     if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
                     else b.append(c);
-                }
+                } break;
             }
         }
         return b.append('"').toString();

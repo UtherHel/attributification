@@ -10,7 +10,8 @@ publish.modrinth = true
 publish.modrinth_id = "Kh7Ccq3T"
 publish.curseforge = true
 publish.curseforge_id = "1465383"
-publish.github = true
+# GitHub releases need GITHUB_TOKEN; with it missing and this on, publishMods silently turns into a dry run
+publish.github = false
 
 deps.fabric_loader = "0.20.1"
 loomx.loom_version = "1.20.0-alpha.31"
