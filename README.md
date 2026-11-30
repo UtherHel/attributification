@@ -77,4 +77,4 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 
 **More from UtherHel:** [GitHub](https://github.com/UtherHel/attributification) (source and issues)
 
-![](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/divider.webp)
+![Divider](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/divider.webp)
