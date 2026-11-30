@@ -19,7 +19,12 @@ import net.neoforged.neoforge.network.PacketDistributor;
 /^*
  * Client-side setup that wires network payload callbacks to open the common {@link MappingsScreen}.
  ^/
+// NeoForge 20.6 puts subscribers on the game bus unless told otherwise; FMLClientSetupEvent is a mod bus event
+//? if >=1.21 {
 @EventBusSubscriber(modid = Attributifaction.MOD_ID, value = Dist.CLIENT)
+//?} else {
+/^@EventBusSubscriber(modid = Attributifaction.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
+^///?}
 public final class AttributificationClientGuiSetup {
 
     private AttributificationClientGuiSetup() {}
