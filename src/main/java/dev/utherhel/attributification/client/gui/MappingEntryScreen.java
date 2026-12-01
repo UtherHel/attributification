@@ -369,7 +369,10 @@ class MappingEntryScreen extends CompatScreen {
                                 Component.translatable(
                                     "gui.attributification.mappings.mode"
                                 ),
-                                (btn, value) -> mapping.mode = value
+                                (btn, value) -> {
+                                    mapping.mode = value;
+                                    mapping.unknownMode = null;
+                                }
                             )
                 )
             );
@@ -398,8 +401,10 @@ class MappingEntryScreen extends CompatScreen {
                                 Component.translatable(
                                     "gui.attributification.mappings.operation_conversion"
                                 ),
-                                (btn, value) ->
-                                    mapping.operationConversion = value
+                                (btn, value) -> {
+                                    mapping.operationConversion = value;
+                                    mapping.unknownOperation = null;
+                                }
                             )
                 )
             );
@@ -1194,7 +1199,10 @@ class MappingEntryScreen extends Screen {
                                 Component.translatable(
                                     "gui.attributification.mappings.mode"
                                 ),
-                                (btn, value) -> mapping.mode = value
+                                (btn, value) -> {
+                                    mapping.mode = value;
+                                    mapping.unknownMode = null;
+                                }
                             )
                 )
             );
@@ -1221,8 +1229,10 @@ class MappingEntryScreen extends Screen {
                                 Component.translatable(
                                     "gui.attributification.mappings.operation_conversion"
                                 ),
-                                (btn, value) ->
-                                    mapping.operationConversion = value
+                                (btn, value) -> {
+                                    mapping.operationConversion = value;
+                                    mapping.unknownOperation = null;
+                                }
                             )
                 )
             );

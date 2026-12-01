@@ -132,6 +132,10 @@ final class EditableMapping {
     double subtractValue = 0.0;
     Mode mode = Mode.BIDIRECTIONAL;
     OpConversion operationConversion = OpConversion.DEFAULT;
+    // The file's mode / operationConversion text when the loader does not know it (it skips the entry), else
+    // null: written back unchanged and reported by problem() until another value is picked
+    String unknownMode;
+    String unknownOperation;
 
     /** The entry as read from the file: the source of unknown keys and of the key order. */
     private JsonObject raw = new JsonObject();
@@ -154,6 +158,8 @@ final class EditableMapping {
         c.subtractValue = subtractValue;
         c.mode = mode;
         c.operationConversion = operationConversion;
+        c.unknownMode = unknownMode;
+        c.unknownOperation = unknownOperation;
         c.raw = raw.deepCopy();
         return c;
     }
@@ -218,7 +224,14 @@ final class EditableMapping {
     // Why the server would skip this entry: an attribute ID it cannot read, then the numbers; null if none
     Component problem() {
         Component ids = idProblem();
-        return ids != null ? ids : numberProblem();
+        if (ids != null) return ids;
+        if (unknownMode != null) {
+            return Component.translatable("gui.attributification.mappings.invalid.mode", unknownMode);
+        }
+        if (unknownOperation != null) {
+            return Component.translatable("gui.attributification.mappings.invalid.operation", unknownOperation);
+        }
+        return numberProblem();
     }
 
     // The first ID that is not a valid 'namespace:path' for the loader (CompiledMapping.isValidId), or null
@@ -351,7 +364,7 @@ final class EditableMapping {
 
         readIds(obj, "sources", "source", false, m.sources);
         readIds(obj, "targets", "target", true, m.targets);
-        readArray(obj, "exclude", m.exclude);
+        readStringOrArray(obj, "exclude", m.exclude);
 
         if (m.sources.isEmpty()) m.sources.add("");
         if (m.targets.isEmpty()) m.targets.add("");
@@ -359,10 +372,12 @@ final class EditableMapping {
         m.equivalence = readDouble(obj, "equivalence", 1.0);
         m.conversionEquivalence = readDouble(obj, "conversionEquivalence", 0.0);
         m.subtractValue = readDouble(obj, "subtractValue", 0.0);
-        m.mode = Mode.byId(readString(obj, "mode", "bidirectional"));
-        m.operationConversion = OpConversion.byId(
-            readString(obj, "operationConversion", "DEFAULT")
-        );
+        String modeText = readString(obj, "mode", "bidirectional");
+        m.mode = Mode.byId(modeText);
+        m.unknownMode = unknownText(modeText, CompiledMapping.MODES);
+        String operationText = readString(obj, "operationConversion", "DEFAULT");
+        m.operationConversion = OpConversion.byId(operationText);
+        m.unknownOperation = unknownText(operationText, CompiledMapping.OPERATIONS);
         return m;
     }
 
@@ -377,8 +392,9 @@ final class EditableMapping {
         boolean commaSeparated,
         List<String> out
     ) {
-        readArray(obj, arrayKey, out);
-        // The single key may hold an array too (MappingLoader.readIds reads both)
+        // Either key may hold a string or an array (MappingLoader.readIds reads both); only the single
+        // key of targets is split on commas
+        readStringOrArray(obj, arrayKey, out);
         List<String> single = new ArrayList<>();
         if (obj.get(singleKey) instanceof JsonArray) {
             readArray(obj, singleKey, single);
@@ -406,6 +422,22 @@ final class EditableMapping {
                 }
             }
         }
+    }
+
+    // A string or an array of strings under key, never split on commas
+    private static void readStringOrArray(JsonObject obj, String key, List<String> out) {
+        if (obj.get(key) instanceof JsonArray) {
+            readArray(obj, key, out);
+            return;
+        }
+        String value = readString(obj, key, "").trim();
+        if (!value.isEmpty()) out.add(value);
+    }
+
+    // The text when it is none of the spellings the loader accepts, else null; blank means the default
+    private static String unknownText(String text, List<String> allowed) {
+        if (text == null || text.isBlank()) return null;
+        return CompiledMapping.canonical(text, allowed) == null ? text : null;
     }
 
     private static String readString(JsonObject obj, String key, String def) {
@@ -523,10 +555,12 @@ final class EditableMapping {
                 if (!obj.has(key)) obj.addProperty(key, subtractValue);
             }
             case "mode" -> {
-                if (!obj.has(key)) obj.addProperty(key, mode.id);
+                if (!obj.has(key)) obj.addProperty(key, unknownMode != null ? unknownMode : mode.id);
             }
             case "operationConversion" -> {
-                if (!obj.has(key)) obj.addProperty(key, operationConversion.name());
+                if (!obj.has(key)) {
+                    obj.addProperty(key, unknownOperation != null ? unknownOperation : operationConversion.name());
+                }
             }
             default -> {}
         }
@@ -673,6 +707,10 @@ final class EditableMapping {
     double subtractValue = 0.0;
     Mode mode = Mode.BIDIRECTIONAL;
     OpConversion operationConversion = OpConversion.DEFAULT;
+    // The file's mode / operationConversion text when the loader does not know it (it skips the entry), else
+    // null: written back unchanged and reported by problem() until another value is picked
+    String unknownMode;
+    String unknownOperation;
 
     /^* The entry as read from the file: the source of unknown keys and of the key order. ^/
     private JsonObject raw = new JsonObject();
@@ -695,6 +733,8 @@ final class EditableMapping {
         c.subtractValue = subtractValue;
         c.mode = mode;
         c.operationConversion = operationConversion;
+        c.unknownMode = unknownMode;
+        c.unknownOperation = unknownOperation;
         c.raw = raw.deepCopy();
         return c;
     }
@@ -759,7 +799,14 @@ final class EditableMapping {
     // Why the server would skip this entry: an attribute ID it cannot read, then the numbers; null if none
     Component problem() {
         Component ids = idProblem();
-        return ids != null ? ids : numberProblem();
+        if (ids != null) return ids;
+        if (unknownMode != null) {
+            return Component.translatable("gui.attributification.mappings.invalid.mode", unknownMode);
+        }
+        if (unknownOperation != null) {
+            return Component.translatable("gui.attributification.mappings.invalid.operation", unknownOperation);
+        }
+        return numberProblem();
     }
 
     // The first ID that is not a valid 'namespace:path' for the loader (CompiledMapping.isValidId), or null
@@ -892,7 +939,7 @@ final class EditableMapping {
 
         readIds(obj, "sources", "source", false, m.sources);
         readIds(obj, "targets", "target", true, m.targets);
-        readArray(obj, "exclude", m.exclude);
+        readStringOrArray(obj, "exclude", m.exclude);
 
         if (m.sources.isEmpty()) m.sources.add("");
         if (m.targets.isEmpty()) m.targets.add("");
@@ -900,10 +947,12 @@ final class EditableMapping {
         m.equivalence = readDouble(obj, "equivalence", 1.0);
         m.conversionEquivalence = readDouble(obj, "conversionEquivalence", 0.0);
         m.subtractValue = readDouble(obj, "subtractValue", 0.0);
-        m.mode = Mode.byId(readString(obj, "mode", "bidirectional"));
-        m.operationConversion = OpConversion.byId(
-            readString(obj, "operationConversion", "DEFAULT")
-        );
+        String modeText = readString(obj, "mode", "bidirectional");
+        m.mode = Mode.byId(modeText);
+        m.unknownMode = unknownText(modeText, CompiledMapping.MODES);
+        String operationText = readString(obj, "operationConversion", "DEFAULT");
+        m.operationConversion = OpConversion.byId(operationText);
+        m.unknownOperation = unknownText(operationText, CompiledMapping.OPERATIONS);
         return m;
     }
 
@@ -918,8 +967,9 @@ final class EditableMapping {
         boolean commaSeparated,
         List<String> out
     ) {
-        readArray(obj, arrayKey, out);
-        // The single key may hold an array too (MappingLoader.readIds reads both)
+        // Either key may hold a string or an array (MappingLoader.readIds reads both); only the single
+        // key of targets is split on commas
+        readStringOrArray(obj, arrayKey, out);
         List<String> single = new ArrayList<>();
         if (obj.get(singleKey) instanceof JsonArray) {
             readArray(obj, singleKey, single);
@@ -947,6 +997,22 @@ final class EditableMapping {
                 }
             }
         }
+    }
+
+    // A string or an array of strings under key, never split on commas
+    private static void readStringOrArray(JsonObject obj, String key, List<String> out) {
+        if (obj.get(key) instanceof JsonArray) {
+            readArray(obj, key, out);
+            return;
+        }
+        String value = readString(obj, key, "").trim();
+        if (!value.isEmpty()) out.add(value);
+    }
+
+    // The text when it is none of the spellings the loader accepts, else null; blank means the default
+    private static String unknownText(String text, List<String> allowed) {
+        if (text == null || text.isBlank()) return null;
+        return CompiledMapping.canonical(text, allowed) == null ? text : null;
     }
 
     private static String readString(JsonObject obj, String key, String def) {
@@ -1064,10 +1130,12 @@ final class EditableMapping {
                 if (!obj.has(key)) obj.addProperty(key, subtractValue);
             }
             case "mode" -> {
-                if (!obj.has(key)) obj.addProperty(key, mode.id);
+                if (!obj.has(key)) obj.addProperty(key, unknownMode != null ? unknownMode : mode.id);
             }
             case "operationConversion" -> {
-                if (!obj.has(key)) obj.addProperty(key, operationConversion.name());
+                if (!obj.has(key)) {
+                    obj.addProperty(key, unknownOperation != null ? unknownOperation : operationConversion.name());
+                }
             }
             default -> {}
         }

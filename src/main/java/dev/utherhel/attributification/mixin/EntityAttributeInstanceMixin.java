@@ -92,9 +92,9 @@ public abstract class EntityAttributeInstanceMixin {
     }
 
     //? if >=1.21.6 {
-    /*@Inject(method = {"apply", "replaceFrom"}, at = @At("HEAD"))
+    /*@Inject(method = {"apply", "replaceFrom"}, at = @At("HEAD"), require = 2)
     *///?} else {
-    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"))
+    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"), require = 2)
     //?}
     private void clearPendingBeforeLoad(CallbackInfo ci) {
         ModifierRedirect.clear();
@@ -274,7 +274,7 @@ public abstract class EntityAttributeInstanceMixin {
         ModifierRedirect.clear();
     }
 
-    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"))
+    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"), require = 2)
     private void clearPendingBeforeLoad(CallbackInfo ci) {
         ModifierRedirect.clear();
     }

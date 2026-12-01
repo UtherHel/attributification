@@ -269,15 +269,31 @@ public final class LegacyMappingConverter {
             comments.add("Converted from a legacy static mapping: it used to replace the attribute in the"
                 + " registry (restart needed); now it converts modifiers at runtime");
         } else {
-            entry.addProperty("equivalence", getDouble(old, "equivalence", 1.0));
-            entry.addProperty("conversionEquivalence", getDouble(old, "conversionEquivalence", 0.0));
-
             // Determine mode from boolean flags; the first set flag wins, as before
             List<String> flags = new ArrayList<>();
             for (String flag : List.of("fullReplacement", "onlyVisualChange", "unidirectional")) {
                 if (getBool(old, flag)) flags.add(flag);
             }
             String mode = flags.isEmpty() ? "bidirectional" : flags.get(0);
+
+            double equivalence = getDouble(old, "equivalence", 1.0);
+            double conversionEquivalence = getDouble(old, "conversionEquivalence", 0.0);
+            if (equivalence == 0.0) {
+                // 2.0.x accepted equivalence 0 when conversionEquivalence was set; now such a mapping is skipped.
+                // onlyVisualChange never reads equivalence, and unidirectional reads it only as the fallback
+                // divisor when conversionEquivalence is 0, so there 1.0 behaves exactly as 0 did.
+                boolean unused = mode.equals("onlyVisualChange")
+                    || (mode.equals("unidirectional") && conversionEquivalence != 0.0);
+                if (unused) {
+                    equivalence = 1.0;
+                    comments.add("equivalence 0 replaced with 1.0: a " + mode + " mapping does not use it");
+                } else {
+                    if (log) AttributificationLogger.warn(where + " has equivalence 0: the converted mapping is skipped until it is set");
+                    comments.add("equivalence is 0, so this mapping is skipped; set a non-zero equivalence");
+                }
+            }
+            entry.addProperty("equivalence", equivalence);
+            entry.addProperty("conversionEquivalence", conversionEquivalence);
             entry.addProperty("mode", mode);
             if (flags.size() > 1) {
                 if (log) AttributificationLogger.warn(where + " has several modes set " + flags + ": converted as " + mode);

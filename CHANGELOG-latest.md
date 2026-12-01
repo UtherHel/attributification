@@ -8,7 +8,7 @@
 - One codebase for all Minecraft versions and loaders (Stonecutter); 1.20.1 now uses the same
   mapping engine as 1.21.1 (wildcards, excludes)
 - Architectury API is no longer required
-- Fabric API 0.116.18 (1.21.1) / 0.92.12 (1.20.1), Fabric Loader 0.20.1
+- Fabric API 0.116.18 (1.21.1) / 0.92.12 (1.20.1), Fabric Loader 0.20.1 (0.16 or newer is required)
 - Mapping editor: the server accepts editor requests only from operators (permission level 2)
 - Clients use the server's mappings: the server sends them when a player joins and after every reload, so the HUD, the inventory and item tooltips show the same values as the server (before, a client of a dedicated server computed the unmapped values)
 - Mistakes in mapping files are reported with the file and the mapping: an attribute ID with a typo, an unknown field (with a suggestion), an unknown `mode` or `operationConversion` (case and `_` no longer matter), a conversion that would divide by zero; such a mapping is skipped instead of half-working. Mappings for mods that are not installed are only counted, and one summary line tells how many mappings are active
@@ -29,16 +29,16 @@
 - Fix: loading an entity from a save could change its attribute base values
 - Fix: converted modifiers could stay on the target attribute after the source modifier was removed
 - Fix: setting the base value of a mapped source attribute (commands, other mods) now changes the target
-- Fix: modifiers added in any way (permanent, transient, by other mods) are converted, not only some of them
+- Fix: modifiers added to the source attribute through any of the add methods (permanent, transient, by other mods) are converted, not only some of them
 - Fix: loops between mappings are always found and skipped, and the fallback target of a chained mapping is the right one
-- Fix: the default mapping for `ranged_weapon:damage` was skipped
 - Fix (Fabric): the client no longer removes the mod's resource pack from its options as incompatible
 - Mapping editor: files and the world data pack have size limits, saved files must be valid mapping JSON, saves per player are rate limited, file contents are unpacked only after the permission check, and Windows reserved names (`con`, `nul`, ...) are refused
 - Mapping editor: the server answers every open, save, delete and convert with the result or the reason it failed; a file that is too large or unreadable is refused instead of opening empty
-- Mapping editor: asks before discarding or deleting, and checks the input like the server does (attribute IDs, numbers, equivalence 0); every `mode` / `operationConversion` spelling the loader accepts is kept
+- Mapping editor: asks before discarding or deleting, and checks the input like the server does (attribute IDs, numbers, equivalence 0); every `mode` / `operationConversion` spelling the loader accepts is kept, and an unknown one is kept and shown as an error
 - Mapping editor: a file saved in a new namespace takes effect without `/reload`
 - NeoForge: the network channel is optional and Forge accepts clients without the mod, so players without it can join
 - The converter of 2.0.x mappings skips an entry with an invalid number (with a warning) instead of failing the whole file
+- A mapping with equivalence 0 is now skipped with a warning (2.0.x accepted it when conversionEquivalence was set); the legacy converter fixes this automatically where it is safe
 - Data pack `config.json` files apply in data pack order
 - Building from source: `publishMods` is a dry run unless `-Ppublish.real=true` is given
 - Russian translation

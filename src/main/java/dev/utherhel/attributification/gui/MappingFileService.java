@@ -110,6 +110,8 @@ public final class MappingFileService {
     private static final AtomicBoolean RELOAD_SCHEDULED = new AtomicBoolean();
     private static final AtomicBoolean PACK_RELOAD_RUNNING = new AtomicBoolean();
     private static volatile boolean reloadAfterPackReload;
+    /** A save needed a full datapack reload while one was running: run another one after it. */
+    private static volatile boolean packReloadAfterPackReload;
     private static volatile long lastReloadMs;
 
     private MappingFileService() {}
@@ -383,7 +385,8 @@ public final class MappingFileService {
             return true;
         }
         if (!PACK_RELOAD_RUNNING.compareAndSet(false, true)) {
-            reloadAfterPackReload = true;
+            // The running reload may have listed the pack's namespaces before this change
+            packReloadAfterPackReload = true;
             return true;
         }
         try {
@@ -404,7 +407,13 @@ public final class MappingFileService {
                 if (error != null) {
                     AttributificationLogger.warn("Failed to reload datapacks: " + error.getMessage() + "; run /reload");
                 }
-                if (reloadAfterPackReload) {
+                if (packReloadAfterPackReload) {
+                    // One more full reload (it also reloads the mappings); only a save made during it
+                    // sets the flag again, so this does not repeat by itself
+                    packReloadAfterPackReload = false;
+                    reloadAfterPackReload = false;
+                    if (server.isRunning()) server.execute(() -> applyChanges(server, true));
+                } else if (reloadAfterPackReload) {
                     reloadAfterPackReload = false;
                     if (server.isRunning()) server.execute(() -> requestMappingsReload(server));
                 }
@@ -451,6 +460,7 @@ public final class MappingFileService {
         RELOAD_SCHEDULED.set(false);
         PACK_RELOAD_RUNNING.set(false);
         reloadAfterPackReload = false;
+        packReloadAfterPackReload = false;
         lastReloadMs = 0;
         WRITES.clear();
     }

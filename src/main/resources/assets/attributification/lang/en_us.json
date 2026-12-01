@@ -144,6 +144,8 @@
   "gui.attributification.mappings.id_unknown": "No registered attribute has this ID (its mod may not be installed)",
   "gui.attributification.mappings.invalid.number": "Enter a number",
   "gui.attributification.mappings.invalid.equivalence_zero": "Equivalence cannot be 0: the server skips such a mapping",
+  "gui.attributification.mappings.invalid.mode": "Unknown mode '%s': the server skips this mapping; pick a mode",
+  "gui.attributification.mappings.invalid.operation": "Unknown operation conversion '%s': the server skips this mapping; pick one",
   "gui.attributification.mappings.invalid.id": "'%s' is not a valid namespace:path attribute ID",
   "gui.attributification.mappings.invalid.entry": "Mapping #%s: %s",
   "gui.attributification.mappings.confirm_discard": "Discard unsaved changes?",

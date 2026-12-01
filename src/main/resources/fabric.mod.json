@@ -18,6 +18,7 @@
   ],
   "depends": {
     "fabricloader": "${loader}",
+    "mixinextras": ">=0.4.0",
     "minecraft": "${minecraft}",
     "java": ">=${java}",
     "fabric-api": "*"

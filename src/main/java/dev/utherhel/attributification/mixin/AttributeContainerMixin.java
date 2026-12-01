@@ -95,13 +95,13 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * base value is not one of them, so they see target units.
      */
     //? if >=1.21.6 {
-    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "pack", "resetBaseValue"}, at = @At("HEAD"))
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "pack", "resetBaseValue"}, at = @At("HEAD"), require = 5)
     *///?} else if >=1.21.4 {
-    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save", "resetBaseValue"}, at = @At("HEAD"))
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save", "resetBaseValue"}, at = @At("HEAD"), require = 5)
     *///?} else if >=1.21 {
-    @Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save"}, at = @At("HEAD"))
+    @Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 4)
     //?} else {
-    /*@Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"))
+    /*@Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 3)
     *///?}
     private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
         ModifierRedirect.clear();
@@ -465,7 +465,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * instances to sync or save (the attribute update packet reads their base values) is not one of them,
      * so they see target units.
      ^/
-    @Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"))
+    @Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 3)
     private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
         ModifierRedirect.clear();
     }
