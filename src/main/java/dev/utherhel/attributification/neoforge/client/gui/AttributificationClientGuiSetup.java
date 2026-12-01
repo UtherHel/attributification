@@ -5,6 +5,8 @@ package dev.utherhel.attributification.neoforge.client.gui;
 import dev.utherhel.attributification.client.gui.MappingsScreen;
 import dev.utherhel.attributification.gui.network.*;
 import dev.utherhel.attributification.neoforge.gui.AttributificationPayloadHandler;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -29,7 +31,10 @@ public final class AttributificationClientGuiSetup {
 
     private AttributificationClientGuiSetup() {}
 
+    // The channel is optional: a server without the mod does not have it, so nothing is sent there
     private static void sendToServer(CustomPacketPayload payload) {
+        ClientPacketListener connection = Minecraft.getInstance().getConnection();
+        if (connection == null || !connection.hasChannel(payload)) return;
         //? if >=1.21.6 {
         /^ClientPacketDistributor.sendToServer(payload);
         ^///?} else {
@@ -39,10 +44,12 @@ public final class AttributificationClientGuiSetup {
 
     @SubscribeEvent
     public static void onClientSetup(final FMLClientSetupEvent event) {
-        // the server's mappings stop applying when the client leaves the server
+        // the server's mappings and the editor's state stop applying when the client leaves the server
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
-            (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
-                dev.utherhel.attributification.attribute.MappingSync.clear()
+            (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
+                dev.utherhel.attributification.attribute.MappingSync.resetClient();
+                MappingsScreen.resetClientState();
+            }
         );
         event.enqueueWork(() -> {
             // ── Set screen callbacks ────────────────────────────────────
@@ -116,6 +123,16 @@ public final class AttributificationClientGuiSetup {
             // ── LegacyMappingsFoundPayload → deliver to screen ─────────
             AttributificationPayloadHandler.onLegacyMappingsFound = payload -> {
                 MappingsScreen.deliverLegacyCount(payload.count());
+            };
+
+            // ── MappingOpResultPayload → the result of a request ───────
+            AttributificationPayloadHandler.onMappingOpResult = payload -> {
+                MappingsScreen.deliverOpResult(
+                    payload.op(),
+                    payload.fileId(),
+                    payload.ok(),
+                    payload.messageKey()
+                );
             };
         });
     }

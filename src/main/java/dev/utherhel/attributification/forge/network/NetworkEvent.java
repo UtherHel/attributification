@@ -1,7 +1,8 @@
 package dev.utherhel.attributification.forge.network;
 
 //? if neoforge && <1.20.5 {
-/*import net.minecraft.network.protocol.PacketFlow;
+/*import dev.utherhel.attributification.AttributificationLogger;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.PlayPayloadContext;
 
@@ -18,9 +19,12 @@ public final class NetworkEvent {
             this.context = context;
         }
 
-        // Runs the task on the main thread of the receiving side
+        // Runs the task on the main thread of the receiving side; a failure is logged, not lost
         public void enqueueWork(Runnable task) {
-            context.workHandler().submitAsync(task);
+            context.workHandler().submitAsync(task).exceptionally(e -> {
+                AttributificationLogger.error("Attributification network task failed", e);
+                return null;
+            });
         }
 
         public NetworkDirection getDirection() {

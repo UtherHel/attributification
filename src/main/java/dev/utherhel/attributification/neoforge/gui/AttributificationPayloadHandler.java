@@ -1,60 +1,57 @@
 package dev.utherhel.attributification.neoforge.gui;
 
 //? if neoforge && >=1.20.5 {
-/*import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import dev.utherhel.attributification.Attributifaction;
+/*import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributificationLogger;
-import dev.utherhel.attributification.attribute.MappingLoader;
-import dev.utherhel.attributification.config.LegacyMappingConverter;
 import dev.utherhel.attributification.gui.MappingFileNames;
+import dev.utherhel.attributification.gui.MappingFileService;
 import dev.utherhel.attributification.gui.network.*;
-import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
-import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.packs.PackType;
-import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
-import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
-import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 /^*
  * Server-side handler for Attributification GUI network payloads.
  * <p>
- * Registers all custom payloads in {@link RegisterPayloadHandlersEvent} and
- * handles client-to-server requests for mapping file operations.
+ * Registers all custom payloads in {@link RegisterPayloadHandlersEvent}. The client-to-server
+ * handlers are thin: operator check ({@link AdminGate}), write rate limit, then
+ * {@link MappingFileService}, then a {@link MappingOpResultPayload} for the request.
+ * <p>
+ * The channel is optional, so players without the mod can join; nothing is sent to a player
+ * whose connection does not have the payload's channel.
  * <p>
  * Client-bound payloads delegate to static callbacks set by
  * {@link dev.utherhel.attributification.neoforge.client.gui.AttributificationClientGuiSetup}.
  ^/
 public final class AttributificationPayloadHandler {
 
-    private static final Gson GSON = new GsonBuilder()
-        .setPrettyPrinting()
-        .create();
-    private static final String MAPPINGS_DIR = "attributification/mappings";
-    private static final String GUI_DATAPACK_NAME = "attributification_gui";
+    // Operation names of MappingOpResultPayload
+    public static final String OP_LIST = "list";
+    public static final String OP_READ = "read";
+    public static final String OP_SAVE = "save";
+    public static final String OP_DELETE = "delete";
+    public static final String OP_CONVERT = "convert";
+    public static final String OP_ATTRIBUTES = "attributes";
 
-    // Current resource manager, updated on datapack sync
+    private static final String RESULT_KEY = "gui.attributification.mappings.result.";
+    public static final String KEY_OK = RESULT_KEY + "ok";
+    public static final String KEY_NO_PERMISSION = RESULT_KEY + "no_permission";
+    public static final String KEY_RATE_LIMITED = RESULT_KEY + "rate_limited";
+    public static final String KEY_INVALID_NAME = RESULT_KEY + "invalid_name";
+
+    private static final String EMPTY_FILE = "{\n  \"mappings\": []\n}";
+
+    // Current resource manager, updated on datapack sync (set by AttributificationNeoForge)
     public static volatile ResourceManager currentResourceManager;
 
     // Client-bound payload callbacks — set by AttributificationClientGuiSetup (client only)
@@ -63,6 +60,7 @@ public final class AttributificationPayloadHandler {
     public static volatile Consumer<MappingFileContentPayload> onMappingFileContent;
     public static volatile Consumer<AttributesListPayload> onAttributesList;
     public static volatile Consumer<LegacyMappingsFoundPayload> onLegacyMappingsFound;
+    public static volatile Consumer<MappingOpResultPayload> onMappingOpResult;
 
     private AttributificationPayloadHandler() {}
 
@@ -72,88 +70,60 @@ public final class AttributificationPayloadHandler {
      ^/
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {
-        // 2: mapping files travel compressed, and the server sends its mappings to the clients
-        final var registrar = event.registrar(Attributifaction.MOD_ID).versioned("2");
+        // 2: mapping files travel compressed, and the server sends its mappings to the clients.
+        // Optional: a client or server without the mod can still connect.
+        final var registrar = event
+            .registrar(Attributifaction.MOD_ID)
+            .versioned("2")
+            .optional();
 
         // ── Server → Client ────────────────────────────────────────────
-        // The no-op / callback approach: the actual client logic is wired
-        // via the static Consumer fields above, set by the client setup.
+        // The actual client logic is wired via the static Consumer fields above,
+        // set by the client setup.
 
         registrar.playToClient(
             OpenGuiPayload.ID,
             OpenGuiPayload.CODEC,
-            (payload, context) -> {
-                if (onOpenGui != null) {
-                    context.enqueueWork(() -> onOpenGui.accept(payload));
-                }
-            }
+            (payload, context) -> deliver(context, onOpenGui, payload)
         );
 
         registrar.playToClient(
             MappingFilesListPayload.ID,
             MappingFilesListPayload.CODEC,
-            (payload, context) -> {
-                if (onMappingFilesList != null) {
-                    context.enqueueWork(() ->
-                        onMappingFilesList.accept(payload)
-                    );
-                }
-            }
+            (payload, context) -> deliver(context, onMappingFilesList, payload)
         );
 
         registrar.playToClient(
             MappingFileContentPayload.ID,
             MappingFileContentPayload.CODEC,
-            (payload, context) -> {
-                if (onMappingFileContent != null) {
-                    context.enqueueWork(() ->
-                        onMappingFileContent.accept(payload)
-                    );
-                }
-            }
+            (payload, context) -> deliver(context, onMappingFileContent, payload)
         );
 
         registrar.playToClient(
             AttributesListPayload.ID,
             AttributesListPayload.CODEC,
-            (payload, context) -> {
-                if (onAttributesList != null) {
-                    context.enqueueWork(() -> onAttributesList.accept(payload));
-                }
-            }
+            (payload, context) -> deliver(context, onAttributesList, payload)
         );
 
         registrar.playToClient(
             LegacyMappingsFoundPayload.ID,
             LegacyMappingsFoundPayload.CODEC,
-            (payload, context) -> {
-                if (onLegacyMappingsFound != null) {
-                    context.enqueueWork(() ->
-                        onLegacyMappingsFound.accept(payload)
-                    );
-                }
-            }
+            (payload, context) -> deliver(context, onLegacyMappingsFound, payload)
+        );
+
+        registrar.playToClient(
+            MappingOpResultPayload.ID,
+            MappingOpResultPayload.CODEC,
+            (payload, context) -> deliver(context, onMappingOpResult, payload)
         );
 
         // The server's mappings for client-side values and tooltips (dev.utherhel.attributification.attribute.MappingSync)
         registrar.playToClient(
             SyncMappingsPayload.ID,
             SyncMappingsPayload.CODEC,
-            (payload, context) -> context.enqueueWork(() ->
+            (payload, context) -> runOnMain(context, () ->
                 dev.utherhel.attributification.attribute.MappingSync.apply(payload)
             )
-        );
-
-        registrar.playToServer(
-            ConvertLegacyMappingsPayload.ID,
-            ConvertLegacyMappingsPayload.CODEC,
-            AttributificationPayloadHandler::handleConvertLegacyMappings
-        );
-
-        registrar.playToServer(
-            RequestAttributesListPayload.ID,
-            RequestAttributesListPayload.CODEC,
-            AttributificationPayloadHandler::handleRequestAttributesList
         );
 
         // ── Client → Server ────────────────────────────────────────────
@@ -181,146 +151,44 @@ public final class AttributificationPayloadHandler {
             DeleteMappingFilePayload.CODEC,
             AttributificationPayloadHandler::handleDeleteMappingFile
         );
+
+        registrar.playToServer(
+            RequestAttributesListPayload.ID,
+            RequestAttributesListPayload.CODEC,
+            AttributificationPayloadHandler::handleRequestAttributesList
+        );
+
+        registrar.playToServer(
+            ConvertLegacyMappingsPayload.ID,
+            ConvertLegacyMappingsPayload.CODEC,
+            AttributificationPayloadHandler::handleConvertLegacyMappings
+        );
     }
 
-    // ── Request: convert legacy mappings ────────────────────────────────
-
-    private static void handleConvertLegacyMappings(
-        final ConvertLegacyMappingsPayload payload,
-        final IPayloadContext context
-    ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
-                return;
-            }
-            MinecraftServer server = context.player().level().getServer();
-            if (server == null) return;
-
-            Path configDir = net.neoforged.fml.loading.FMLPaths.CONFIGDIR.get();
-            String id = MappingFileNames.defaultId("legacy_converted.json");
-            Path outputPath = getWorldFilePath(server, id);
-
-            try {
-                ensureWorldDatapackMeta(server);
-            } catch (IOException e) {
-                AttributificationLogger.warn(
-                    "Failed to prepare world datapack: " + e.getMessage()
-                );
-                return;
-            }
-
-            int count = LegacyMappingConverter.convertAndSave(
-                configDir,
-                outputPath
-            );
-            if (count > 0) {
-                AttributificationLogger.info(
-                    "Converted " + count + " legacy mappings"
-                );
-
-                // Reload mappings
-                ResourceManager rm = currentResourceManager;
-                if (rm != null) {
-                    MappingLoader.load(rm);
-                }
-
-                // Notify player
-                if (context.player() instanceof ServerPlayer player) {
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "Converted " +
-                                count +
-                                " legacy mappings to new format"
-                        ),
-                        false
-                    );
-                }
-
-                // Send updated file list
-                handleRequestMappingFiles(
-                    new RequestMappingFilesPayload(),
-                    context
-                );
-            }
-        });
+    /^*
+     * Sends a payload to a player if their connection has its channel (the channel is optional,
+     * so a player without the mod does not). Use this for every server → client payload.
+     ^/
+    public static void sendTo(ServerPlayer player, CustomPacketPayload payload) {
+        if (player.connection != null && player.connection.hasChannel(payload)) {
+            PacketDistributor.sendToPlayer(player, payload);
+        }
     }
+
+    // ── Request: list the mapping files ─────────────────────────────────
 
     private static void handleRequestMappingFiles(
         final RequestMappingFilesPayload payload,
         final IPayloadContext context
     ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
-                return;
-            }
-            MinecraftServer server = context.player().level().getServer();
+        runOnMain(context, () -> {
+            ServerPlayer player = allowedSender(context, OP_LIST, "");
+            if (player == null) return;
+            MinecraftServer server = player.level().getServer();
             if (server == null) return;
 
-            ResourceManager rm = currentResourceManager;
-            if (rm == null) return;
-
-            // Keyed by mapping file id ("namespace/name.json") so a file saved
-            // into the world shadows the built-in one instead of showing twice.
-            Map<String, MappingFileEntry> byId = new LinkedHashMap<>();
-
-            // World datapack — editable, and wins over built-in resources.
-            for (String id : listWorldFileIds(server)) {
-                byId.put(id, new MappingFileEntry(id, true));
-            }
-
-            // Built-in datapack resources — read-only, can be overridden.
-            Map<ResourceLocation, Resource> resources = rm.listResources(
-                MAPPINGS_DIR,
-                id -> id.getPath().endsWith(".json")
-            );
-            for (ResourceLocation resourceId : resources.keySet()) {
-                // resourceId = "namespace:attributification/mappings/name.json"
-                String id = MappingFileNames.id(
-                    resourceId.getNamespace(),
-                    resourceId
-                        .getPath()
-                        .substring(MAPPINGS_DIR.length() + 1)
-                );
-                byId.putIfAbsent(id, new MappingFileEntry(id, false));
-            }
-
-            List<MappingFileEntry> files = new ArrayList<>(byId.values());
-            files.sort((a, b) -> a.fileName().compareTo(b.fileName()));
-
-            // Reply with the file list
-            context.reply(new MappingFilesListPayload(files));
-        });
-    }
-
-    // ── Request: list all attributes ─────────────────────────────────────
-
-    private static void handleRequestAttributesList(
-        final RequestAttributesListPayload payload,
-        final IPayloadContext context
-    ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
-                return;
-            }
-            List<String> attrs =
-                net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.keySet()
-                    .stream()
-                    .map(net.minecraft.resources.ResourceLocation::toString)
-                    .sorted()
-                    .toList();
-            context.reply(new AttributesListPayload(attrs));
-
-            // Check for legacy Fzzy Config mappings
-            Path configDir = net.neoforged.fml.loading.FMLPaths.CONFIGDIR.get();
-            int legacyCount = LegacyMappingConverter.countLegacyMappings(
-                configDir
-            );
-            if (legacyCount > 0) {
-                context.reply(new LegacyMappingsFoundPayload(legacyCount));
-            }
+            sendFileList(player, server);
+            sendResult(player, OP_LIST, "", true, KEY_OK);
         });
     }
 
@@ -330,85 +198,24 @@ public final class AttributificationPayloadHandler {
         final RequestMappingFileContentPayload payload,
         final IPayloadContext context
     ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
-                return;
-            }
+        runOnMain(context, () -> {
+            String requested = String.valueOf(payload.fileName());
+            ServerPlayer player = allowedSender(context, OP_READ, requested);
+            if (player == null) return;
+            MinecraftServer server = player.level().getServer();
+            if (server == null) return;
+
             String id = MappingFileNames.toValidId(payload.fileName());
             if (id == null) {
-                AttributificationLogger.warn(
-                    "Rejected mapping file id: " + payload.fileName()
-                );
+                AttributificationLogger.warn("Rejected mapping file id: " + requested);
+                sendResult(player, OP_READ, requested, false, KEY_INVALID_NAME);
                 return;
             }
-            String content = null;
 
-            // Try editable world datapack first — that copy overrides the
-            // built-in resource, so it must be what the GUI shows.
-            MinecraftServer server = context.player().level().getServer();
-            if (server != null) {
-                Path filePath = getWorldFilePath(server, id);
-                if (Files.isRegularFile(filePath)) {
-                    try {
-                        content = Files.readString(
-                            filePath,
-                            StandardCharsets.UTF_8
-                        );
-                    } catch (IOException e) {
-                        AttributificationLogger.warn(
-                            "Failed to read " + id + ": " + e.getMessage()
-                        );
-                    }
-                }
-            }
-
-            // Fall back to datapack resources (built-in, read-only files)
-            if (content == null && currentResourceManager != null) {
-                //? if >=1.21 {
-                ResourceLocation resId = ResourceLocation.fromNamespaceAndPath(
-                //?} else {
-                /^ResourceLocation resId = new ResourceLocation(
-                ^///?}
-                    MappingFileNames.namespaceOf(id),
-                    MAPPINGS_DIR + "/" + MappingFileNames.fileNameOf(id)
-                );
-                try {
-                    Resource res = currentResourceManager
-                        .getResource(resId)
-                        .orElse(null);
-                    if (res != null) {
-                        try (Reader reader = res.openAsReader()) {
-                            StringBuilder sb = new StringBuilder();
-                            char[] buf = new char[4096];
-                            int len;
-                            while ((len = reader.read(buf)) != -1) {
-                                sb.append(buf, 0, len);
-                            }
-                            content = sb.toString();
-                        }
-                    }
-                } catch (IOException e) {
-                    AttributificationLogger.warn(
-                        "Failed to read resource " +
-                            resId +
-                            ": " +
-                            e.getMessage()
-                    );
-                }
-            }
-
-            if (content != null) {
-                context.reply(new MappingFileContentPayload(id, content));
-            } else {
-                // Return empty template if file not found
-                context.reply(
-                    new MappingFileContentPayload(
-                        id,
-                        "{\n  \"mappings\": []\n}"
-                    )
-                );
-            }
+            // The world copy wins over the built-in resource; a missing file opens as an empty one
+            Optional<String> content = MappingFileService.readFile(server, id);
+            sendTo(player, new MappingFileContentPayload(id, content.orElse(EMPTY_FILE)));
+            sendResult(player, OP_READ, id, true, KEY_OK);
         });
     }
 
@@ -418,69 +225,21 @@ public final class AttributificationPayloadHandler {
         final SaveMappingFilePayload payload,
         final IPayloadContext context
     ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
-                return;
-            }
-            MinecraftServer server = context.player().level().getServer();
+        runOnMain(context, () -> {
+            String requested = String.valueOf(payload.fileName());
+            ServerPlayer player = allowedSender(context, OP_SAVE, requested);
+            if (player == null) return;
+            MinecraftServer server = player.level().getServer();
             if (server == null) return;
-
-            String id = MappingFileNames.toValidId(payload.fileName());
-            if (id == null) {
-                AttributificationLogger.warn(
-                    "Rejected mapping file id: " + payload.fileName()
-                );
-                if (context.player() instanceof ServerPlayer player) {
-                    player.sendSystemMessage(
-                        Component.translatable(
-                            "command.attributification.gui.invalid_name",
-                            String.valueOf(payload.fileName())
-                        ),
-                        false
-                    );
-                }
+            if (!MappingFileService.tryAcquireWrite(player)) {
+                reportWrite(player, OP_SAVE, requested, false, KEY_RATE_LIMITED);
                 return;
             }
 
-            Path filePath = getWorldFilePath(server, id);
-            try {
-                // Validate that the content is well-formed JSON before writing
-                JsonObject json = JsonParser.parseString(
-                    payload.jsonContent()
-                ).getAsJsonObject();
-
-                Files.createDirectories(filePath.getParent());
-                ensureWorldDatapackMeta(server);
-                Files.writeString(
-                    filePath,
-                    GSON.toJson(json),
-                    StandardCharsets.UTF_8
-                );
-
-                AttributificationLogger.info("Saved mapping file: " + id);
-
-                // Reload mappings so changes take effect immediately
-                ResourceManager rm = currentResourceManager;
-                if (rm != null) {
-                    MappingLoader.load(rm);
-                }
-
-                // Notify the player
-                if (context.player() instanceof ServerPlayer player) {
-                    player.sendSystemMessage(
-                        Component.translatable(
-                            "command.attributification.gui.saved",
-                            id
-                        ),
-                        false
-                    );
-                }
-            } catch (Exception e) {
-                AttributificationLogger.warn(
-                    "Failed to save mapping file " + id + ": " + e.getMessage()
-                );
-            }
+            // The file content is unpacked only after the operator check (JsonText)
+            String json = payload.jsonContent();
+            MappingFileService.Result result = MappingFileService.save(server, payload.fileName(), json);
+            reportWrite(player, OP_SAVE, requested, result);
         });
     }
 
@@ -490,133 +249,136 @@ public final class AttributificationPayloadHandler {
         final DeleteMappingFilePayload payload,
         final IPayloadContext context
     ) {
-        context.enqueueWork(() -> {
-            if (!(context.player() instanceof ServerPlayer gateSender)
-                    || !dev.utherhel.attributification.gui.network.AdminGate.isAllowed(gateSender)) {
+        runOnMain(context, () -> {
+            String requested = String.valueOf(payload.fileName());
+            ServerPlayer player = allowedSender(context, OP_DELETE, requested);
+            if (player == null) return;
+            MinecraftServer server = player.level().getServer();
+            if (server == null) return;
+            if (!MappingFileService.tryAcquireWrite(player)) {
+                reportWrite(player, OP_DELETE, requested, false, KEY_RATE_LIMITED);
                 return;
             }
-            MinecraftServer server = context.player().level().getServer();
+
+            MappingFileService.Result result = MappingFileService.delete(server, payload.fileName());
+            reportWrite(player, OP_DELETE, requested, result);
+        });
+    }
+
+    // ── Request: list all attributes ─────────────────────────────────────
+
+    private static void handleRequestAttributesList(
+        final RequestAttributesListPayload payload,
+        final IPayloadContext context
+    ) {
+        runOnMain(context, () -> {
+            ServerPlayer player = allowedSender(context, OP_ATTRIBUTES, "");
+            if (player == null) return;
+
+            List<String> attrs =
+                net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.keySet()
+                    .stream()
+                    .map(net.minecraft.resources.ResourceLocation::toString)
+                    .sorted()
+                    .toList();
+            sendTo(player, new AttributesListPayload(attrs));
+
+            // Legacy Fzzy Config mappings that can be converted
+            int legacyCount = MappingFileService.countLegacy(configDir());
+            if (legacyCount > 0) {
+                sendTo(player, new LegacyMappingsFoundPayload(legacyCount));
+            }
+            sendResult(player, OP_ATTRIBUTES, "", true, KEY_OK);
+        });
+    }
+
+    // ── Request: convert legacy mappings ────────────────────────────────
+
+    private static void handleConvertLegacyMappings(
+        final ConvertLegacyMappingsPayload payload,
+        final IPayloadContext context
+    ) {
+        runOnMain(context, () -> {
+            ServerPlayer player = allowedSender(context, OP_CONVERT, "");
+            if (player == null) return;
+            MinecraftServer server = player.level().getServer();
             if (server == null) return;
 
-            String id = MappingFileNames.toValidId(payload.fileName());
-            if (id == null) {
-                AttributificationLogger.warn(
-                    "Rejected mapping file id: " + payload.fileName()
-                );
-                return;
-            }
-
-            Path filePath = getWorldFilePath(server, id);
-            try {
-                boolean deleted = Files.deleteIfExists(filePath);
-                if (deleted) {
-                    AttributificationLogger.info("Deleted mapping file: " + id);
-
-                    // Reload mappings
-                    ResourceManager rm = currentResourceManager;
-                    if (rm != null) {
-                        MappingLoader.load(rm);
-                    }
-
-                    // Notify the player
-                    if (context.player() instanceof ServerPlayer player) {
-                        player.sendSystemMessage(
-                            Component.translatable(
-                                "command.attributification.gui.deleted",
-                                id
-                            ),
-                            false
-                        );
-                    }
+            Path configDir = configDir();
+            if (!MappingFileService.tryAcquireWrite(player)) {
+                reportWrite(player, OP_CONVERT, "", false, KEY_RATE_LIMITED);
+            } else {
+                MappingFileService.Result result = MappingFileService.convertLegacy(server, configDir);
+                reportWrite(player, OP_CONVERT, "", result);
+                if (result.status() == MappingFileService.Status.OK) {
+                    sendFileList(player, server);
                 }
-            } catch (IOException e) {
-                AttributificationLogger.warn(
-                    "Failed to delete mapping file " +
-                        id +
-                        ": " +
-                        e.getMessage()
-                );
             }
+            // Always the count that is left (0 hides the conversion offer)
+            sendTo(player, new LegacyMappingsFoundPayload(MappingFileService.countLegacy(configDir)));
         });
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /^*
-     * Root of the world datapack that holds every GUI-authored mapping file.
-     * <p>
-     * Path: {@code <world>/datapacks/attributification_gui/}
+     * The sender if it is an operator; otherwise answers the request with a
+     * {@code no_permission} result (write requests also in chat) and returns null.
      ^/
-    private static Path getWorldDatapackRoot(MinecraftServer server) {
-        return server
-            .getWorldPath(LevelResource.ROOT)
-            .resolve("datapacks/" + GUI_DATAPACK_NAME);
-    }
-
-    /^*
-     * Resolves a mapping file id to its path inside the world datapack.
-     * <p>
-     * Writing under the id's own namespace is what makes an override work: a
-     * file at {@code data/<ns>/attributification/mappings/<name>.json} shadows
-     * the built-in resource with the same id, because world datapacks load
-     * after mod-provided ones.
-     ^/
-    private static Path getWorldFilePath(MinecraftServer server, String id) {
-        return getWorldDatapackRoot(server)
-            .resolve("data")
-            .resolve(MappingFileNames.namespaceOf(id))
-            .resolve(MAPPINGS_DIR)
-            .resolve(MappingFileNames.fileNameOf(id));
-    }
-
-    /^* Lists the mapping file ids present in the world datapack. ^/
-    private static List<String> listWorldFileIds(MinecraftServer server) {
-        Path dataDir = getWorldDatapackRoot(server).resolve("data");
-        if (!Files.isDirectory(dataDir)) return List.of();
-
-        List<String> ids = new ArrayList<>();
-        try (var namespaces = Files.list(dataDir)) {
-            for (Path nsDir : namespaces.toList()) {
-                if (!Files.isDirectory(nsDir)) continue;
-                String namespace = nsDir.getFileName().toString();
-                Path mappingsDir = nsDir.resolve(MAPPINGS_DIR);
-                if (!Files.isDirectory(mappingsDir)) continue;
-
-                try (var stream = Files.list(mappingsDir)) {
-                    stream
-                        .filter(Files::isRegularFile)
-                        .map(p -> p.getFileName().toString())
-                        .filter(MappingFileNames::isValidFileName)
-                        .forEach(name ->
-                            ids.add(MappingFileNames.id(namespace, name))
-                        );
-                }
-            }
-        } catch (IOException e) {
-            AttributificationLogger.warn(
-                "Failed to list world datapack mappings: " + e.getMessage()
-            );
+    private static ServerPlayer allowedSender(IPayloadContext context, String op, String fileId) {
+        if (!(context.player() instanceof ServerPlayer player)) return null;
+        if (AdminGate.isAllowed(player)) return player;
+        if (isWrite(op)) {
+            reportWrite(player, op, fileId, false, KEY_NO_PERMISSION);
+        } else {
+            sendResult(player, op, fileId, false, KEY_NO_PERMISSION);
         }
-        return ids;
+        return null;
+    }
+
+    private static boolean isWrite(String op) {
+        return OP_SAVE.equals(op) || OP_DELETE.equals(op) || OP_CONVERT.equals(op);
+    }
+
+    private static void sendFileList(ServerPlayer player, MinecraftServer server) {
+        sendTo(player, new MappingFilesListPayload(MappingFileService.listFiles(server)));
+    }
+
+    private static void reportWrite(ServerPlayer player, String op, String requested, MappingFileService.Result result) {
+        String fileId = result.fileId() != null ? result.fileId() : requested;
+        reportWrite(player, op, fileId, result.status() == MappingFileService.Status.OK, result.messageKey());
+    }
+
+    // The result of a write: in chat and to the editor, from the same translation key
+    private static void reportWrite(ServerPlayer player, String op, String fileId, boolean ok, String messageKey) {
+        player.sendSystemMessage(Component.translatable(messageKey, fileId), false);
+        sendResult(player, op, fileId, ok, messageKey);
+    }
+
+    private static void sendResult(ServerPlayer player, String op, String fileId, boolean ok, String messageKey) {
+        sendTo(player, new MappingOpResultPayload(op, fileId, ok, messageKey));
+    }
+
+    private static Path configDir() {
+        return net.neoforged.fml.loading.FMLPaths.CONFIGDIR.get();
+    }
+
+    // Client side: hands the payload to its callback, if the client setup has set one
+    private static <T> void deliver(IPayloadContext context, Consumer<T> callback, T payload) {
+        if (callback != null) {
+            runOnMain(context, () -> callback.accept(payload));
+        }
     }
 
     /^*
-     * Writes {@code pack.mcmeta} for the world datapack if it is missing.
-     * Without it the folder is not a datapack at all and nothing the GUI saves
-     * would ever be loaded.
+     * Runs the task on the main thread. Since NeoForge 20.5 handlers already run there, so the
+     * task runs right away; a failure is logged instead of being lost in the returned future.
      ^/
-    private static void ensureWorldDatapackMeta(MinecraftServer server)
-        throws IOException {
-        Path meta = getWorldDatapackRoot(server).resolve("pack.mcmeta");
-        if (Files.exists(meta)) return;
-
-        Files.createDirectories(meta.getParent());
-        JsonObject pack = dev.utherhel.attributification.gui.DatapackMeta.worldPack(
-            "Attributification GUI mappings"
-        );
-        JsonObject root = new JsonObject();
-        root.add("pack", pack);
-        Files.writeString(meta, GSON.toJson(root), StandardCharsets.UTF_8);
+    private static void runOnMain(IPayloadContext context, Runnable task) {
+        context.enqueueWork(task).exceptionally(e -> {
+            AttributificationLogger.error("Attributification network task failed", e);
+            return null;
+        });
     }
 }
 *///?}
