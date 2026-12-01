@@ -237,7 +237,7 @@ final class Scenarios {
             })
             .check("direct_modifier_removed_from_target", srv -> {
                 LivingEntity z = Probe.living(srv, ZOMBIE_FR);
-                z.getAttribute(Attributes.ARMOR).removeModifier(TestCompat.modifier("fr_direct", 8, false));
+                TestCompat.removeModifier(z.getAttribute(Attributes.ARMOR), TestCompat.modifier("fr_direct", 8, false));
                 String r = near("max_health after removing the armor modifier", z.getAttributeValue(Attributes.MAX_HEALTH), fullReplacementHealth);
                 return r != null ? r : near("armor after the removal", z.getAttributeValue(Attributes.ARMOR), 2);
             })

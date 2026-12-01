@@ -98,6 +98,15 @@ final class TestCompat {
 *///?}
     }
 
+    /** Removes a modifier; 1.20.2 - 1.20.4 have no public {@code removeModifier(AttributeModifier)}, only the id one. */
+    static void removeModifier(AttributeInstance instance, AttributeModifier modifier) {
+//? if >=1.20.5 {
+        instance.removeModifier(modifier);
+//?} else {
+/*        instance.removeModifier(modifier.getId());
+*///?}
+    }
+
     /** SNBT for {@code /data merge entity}: an attribute list holding one attribute with this base value. */
     static String attributesNbt(String id, double base) {
 //? if >=1.20.5 {

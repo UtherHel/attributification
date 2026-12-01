@@ -342,7 +342,7 @@ public abstract class EntityAttributeInstanceMixin {
         AttributeModifier converted = AttributeUtils.convertModifier(modifier, pending.forwardMapping());
         pending.keepAcross(() -> {
             AttributeModifier existing = target.getModifier(converted.getId());
-            if (existing != null) target.removeModifier(existing);
+            if (existing != null) target.removeModifier(existing.getId());
             if (permanent) {
                 target.addPermanentModifier(converted);
             } else {
