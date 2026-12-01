@@ -1,7 +1,10 @@
 package dev.utherhel.attributification.client.gui;
 
 //? if >=1.20.5 {
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 //? if fabric {
 import net.fabricmc.api.EnvType;
@@ -21,6 +24,7 @@ import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -30,8 +34,9 @@ import net.minecraft.network.chat.Component;
  * <p>
  * Every control lives inside an {@link ContainerObjectSelectionList} row, which gives us
  * vanilla scrolling, clipping and — crucially — correct focus routing, so text
- * fields stay focused while typing.  Text fields write straight into the model
- * on change; the row list is only rebuilt on explicit add/remove presses.
+ * fields stay focused while typing.  The screen edits a copy of the entry:
+ * Done hands the copy back (only when every number is valid), Cancel and Esc
+ * drop it.  The row list is only rebuilt on explicit add/remove presses.
  */
 //? if fabric {
 @Environment(EnvType.CLIENT)
@@ -45,39 +50,62 @@ class MappingEntryScreen extends CompatScreen {
     private static final int SEARCH_W = 22;
     private static final int REMOVE_W = 22;
 
+    private static final int TEXT_COLOR = 0xFFFFFFFF;
+    private static final int INVALID_COLOR = 0xFFFF5555;
+    private static final int UNKNOWN_COLOR = 0xFFFFFF55;
+
+    private static final String EQUIVALENCE = "gui.attributification.mappings.equivalence";
+    private static final String CONVERSION_EQUIVALENCE =
+        "gui.attributification.mappings.conversion_equivalence";
+    private static final String SUBTRACT_VALUE = "gui.attributification.mappings.subtract_value";
+
     private final Screen parent;
+    private final EditableMapping original;
+    /** The copy being edited; it reaches the file only through {@link #onDone}. */
     private final EditableMapping mapping;
-    private final boolean editable;
+    private final Consumer<EditableMapping> onDone;
+    /** Text of each number field, kept across row rebuilds so a half-typed value survives. */
+    private final Map<String, String> numberText = new HashMap<>();
+    private final List<NumberRow> numberRows = new ArrayList<>();
+    private final List<IdRow> idRows = new ArrayList<>();
 
     private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(
         this,
         33,
-        40
+        50
     );
 
     private OptionListWidget list;
+    private Button doneButton;
+    private int labelColumnWidth;
+    /** Why Done is disabled, shown above the buttons; {@code null} when everything is valid. */
+    private Component problem;
+    private int seenAttributesVersion;
 
     MappingEntryScreen(
         Screen parent,
-        EditableMapping mapping,
-        boolean editable
+        EditableMapping original,
+        Consumer<EditableMapping> onDone
     ) {
-        super(
-            Component.translatable(
-                editable
-                    ? "gui.attributification.mappings.entry_edit"
-                    : "gui.attributification.mappings.entry_view"
-            )
-        );
+        super(Component.translatable("gui.attributification.mappings.entry_edit"));
         this.parent = parent;
-        this.mapping = mapping;
-        this.editable = editable;
+        this.original = original;
+        this.mapping = original.copy();
+        this.onDone = onDone;
+        numberText.put(EQUIVALENCE, EditableMapping.format(mapping.equivalence));
+        numberText.put(
+            CONVERSION_EQUIVALENCE,
+            EditableMapping.format(mapping.conversionEquivalence)
+        );
+        numberText.put(SUBTRACT_VALUE, EditableMapping.format(mapping.subtractValue));
+        seenAttributesVersion = MappingsScreen.attributesVersion();
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
 
     @Override
     protected void init() {
+        labelColumnWidth = computeLabelColumnWidth();
         layout.addTitleHeader(title, font);
 
         list = layout.addToContents(new OptionListWidget());
@@ -85,12 +113,16 @@ class MappingEntryScreen extends CompatScreen {
         LinearLayout footer = layout.addToFooter(
             LinearLayout.horizontal().spacing(8)
         );
+        doneButton = footer.addChild(
+            Button.builder(CommonComponents.GUI_DONE, b -> done()).width(80).build()
+        );
         footer.addChild(
-            Button.builder(CommonComponents.GUI_DONE, b -> onClose()).width(80).build()
+            Button.builder(CommonComponents.GUI_CANCEL, b -> onClose()).width(80).build()
         );
 
         layout.visitWidgets(this::addRenderableWidget);
         refreshPositions();
+        revalidate();
     }
 
     @Override
@@ -103,9 +135,97 @@ class MappingEntryScreen extends CompatScreen {
         list.updateSize(width, layout);
     }
 
+    // ── Done / Cancel ─────────────────────────────────────────────────────
+
+    private void done() {
+        revalidate();
+        if (problem != null) return;
+        onDone.accept(mapping);
+        ClientScreens.open(parent);
+    }
+
+    /** Cancel and Esc: the copy is dropped, after asking if it was changed. */
     @Override
     public void onClose() {
-        ClientScreens.open(parent);
+        if (!changed()) {
+            ClientScreens.open(parent);
+            return;
+        }
+        ClientScreens.open(
+            new ConfirmScreen(
+                discard -> ClientScreens.open(discard ? parent : this),
+                Component.translatable("gui.attributification.mappings.confirm_discard"),
+                Component.translatable(
+                    "gui.attributification.mappings.confirm_discard.entry"
+                )
+            )
+        );
+    }
+
+    private boolean changed() {
+        for (String text : numberText.values()) {
+            if (EditableMapping.parseNumber(text) == null) return true;
+        }
+        return !EditableMapping.snapshot(null, List.of(mapping)).equals(
+            EditableMapping.snapshot(null, List.of(original))
+        );
+    }
+
+    /**
+     * Checks the number fields like the server does: each must hold a finite
+     * number, and the divisor may not be 0. Done stays disabled until they do.
+     */
+    private void revalidate() {
+        Component found = null;
+        for (NumberRow row : numberRows) {
+            boolean valid = EditableMapping.parseNumber(numberText.get(row.key)) != null;
+            Component error = valid
+                ? null
+                : Component.translatable("gui.attributification.mappings.invalid.number");
+            row.setError(error);
+            if (found == null) found = error;
+        }
+        if (found == null) {
+            found = EditableMapping.numberProblem(
+                mapping.equivalence,
+                mapping.conversionEquivalence,
+                mapping.subtractValue
+            );
+            if (found != null) {
+                for (NumberRow row : numberRows) {
+                    if (!row.key.equals(SUBTRACT_VALUE)) row.setError(found);
+                }
+            }
+        }
+        problem = found == null ? null : found.copy().withStyle(ChatFormatting.RED);
+        if (doneButton != null) {
+            doneButton.active = found == null;
+            doneButton.setTooltip(found == null ? null : Tooltip.create(found));
+        }
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        // The attribute list may arrive after the screen opened.
+        int version = MappingsScreen.attributesVersion();
+        if (version != seenAttributesVersion) {
+            seenAttributesVersion = version;
+            for (IdRow row : idRows) row.refreshState();
+        }
+    }
+
+    @Override
+    protected void renderOverlay(GuiGfx ctx, int mouseX, int mouseY, float delta) {
+        if (problem != null) {
+            ctx.centeredText(
+                font,
+                problem,
+                width / 2,
+                height - layout.getFooterHeight() + 3,
+                0xFFFFFFFF
+            );
+        }
     }
 
     @Override
@@ -114,12 +234,12 @@ class MappingEntryScreen extends CompatScreen {
     }
 
     /** Widest label text, so the widget column never overlaps a label. */
-    private int labelColumnWidth() {
+    private int computeLabelColumnWidth() {
         int max = 0;
         for (String key : new String[] {
-            "gui.attributification.mappings.equivalence",
-            "gui.attributification.mappings.conversion_equivalence",
-            "gui.attributification.mappings.subtract_value",
+            EQUIVALENCE,
+            CONVERSION_EQUIVALENCE,
+            SUBTRACT_VALUE,
             "gui.attributification.mappings.mode",
             "gui.attributification.mappings.operation_conversion",
         }) {
@@ -159,6 +279,8 @@ class MappingEntryScreen extends CompatScreen {
             double scroll = getScrollAmount();
             //?}
             clearEntries();
+            idRows.clear();
+            numberRows.clear();
 
             // ── Sources ───────────────────────────────────────────────────
             addEntry(
@@ -214,27 +336,14 @@ class MappingEntryScreen extends CompatScreen {
                     Component.translatable("gui.attributification.mappings.tuning")
                 )
             );
+            addEntry(new NumberRow(EQUIVALENCE, v -> mapping.equivalence = v));
             addEntry(
                 new NumberRow(
-                    "gui.attributification.mappings.equivalence",
-                    mapping.equivalence,
-                    v -> mapping.equivalence = v
-                )
-            );
-            addEntry(
-                new NumberRow(
-                    "gui.attributification.mappings.conversion_equivalence",
-                    mapping.conversionEquivalence,
+                    CONVERSION_EQUIVALENCE,
                     v -> mapping.conversionEquivalence = v
                 )
             );
-            addEntry(
-                new NumberRow(
-                    "gui.attributification.mappings.subtract_value",
-                    mapping.subtractValue,
-                    v -> mapping.subtractValue = v
-                )
-            );
+            addEntry(new NumberRow(SUBTRACT_VALUE, v -> mapping.subtractValue = v));
             addEntry(
                 new WidgetRow(
                     "gui.attributification.mappings.mode",
@@ -272,6 +381,11 @@ class MappingEntryScreen extends CompatScreen {
                         //?}
                             .withValues(EditableMapping.OpConversion.values())
                             .displayOnlyValue()
+                            .withTooltip(op -> Tooltip.create(
+                                Component.translatable(
+                                    "gui.attributification.mappings.operationConversion.desc"
+                                )
+                            ))
                             .create(
                                 0,
                                 0,
@@ -287,6 +401,7 @@ class MappingEntryScreen extends CompatScreen {
             );
 
             setScrollAmount(scroll);
+            revalidate();
         }
     }
 
@@ -353,7 +468,8 @@ class MappingEntryScreen extends CompatScreen {
     /**
      * One attribute ID: a text field, a search button, and a remove button.
      * The field writes into {@code list[index]} directly — no rebuild — so
-     * typing never loses focus.
+     * typing never loses focus.  A malformed ID turns red, an ID no attribute
+     * has turns yellow.
      */
     private class IdRow extends Row {
 
@@ -377,7 +493,6 @@ class MappingEntryScreen extends CompatScreen {
             );
             field.setMaxLength(256);
             field.setValue(backing.get(index));
-            field.setEditable(editable);
             field.setHint(
                 Component.translatable(
                     "gui.attributification.mappings.attribute_id"
@@ -385,20 +500,21 @@ class MappingEntryScreen extends CompatScreen {
             );
             field.setResponder(value -> {
                 if (index < backing.size()) backing.set(index, value.trim());
+                refreshState();
             });
 
             searchBtn = Button.builder(
-                Component.literal("…"),
+                Component.translatable("gui.attributification.mappings.search_btn"),
                 b ->
                     ClientScreens.open(
                         new AttributeSearchScreen(
                             MappingEntryScreen.this,
-                            MappingsScreen.attributes(),
                             selected -> {
                                 if (index < backing.size()) {
                                     backing.set(index, selected);
                                 }
                                 field.setValue(selected);
+                                refreshState();
                             }
                         )
                     )
@@ -411,11 +527,17 @@ class MappingEntryScreen extends CompatScreen {
                         )
                     )
                 )
+                .createNarration(
+                    message -> Component.translatable(
+                        "gui.attributification.mappings.search_tooltip"
+                    )
+                )
                 .build();
-            searchBtn.active = editable;
 
             removeBtn = Button.builder(
-                Component.literal("✕").withStyle(ChatFormatting.RED),
+                Component.translatable(
+                    "gui.attributification.mappings.remove_btn"
+                ).withStyle(ChatFormatting.RED),
                 b -> {
                     if (index < backing.size()) {
                         backing.remove(index);
@@ -427,12 +549,45 @@ class MappingEntryScreen extends CompatScreen {
                 .tooltip(
                     Tooltip.create(
                         Component.translatable(
-                            "gui.attributification.mappings.remove_mapping"
+                            "gui.attributification.mappings.remove_id"
                         )
                     )
                 )
+                .createNarration(
+                    message -> Component.translatable(
+                        "gui.attributification.mappings.remove_id"
+                    )
+                )
                 .build();
-            removeBtn.active = editable;
+
+            idRows.add(this);
+            refreshState();
+        }
+
+        /** Colours the field by what the server would make of the ID. */
+        void refreshState() {
+            EditableMapping.IdState state = EditableMapping.idState(
+                field.getValue(),
+                MappingsScreen.knownAttributes()
+            );
+            switch (state) {
+                case INVALID -> {
+                    field.setTextColor(INVALID_COLOR);
+                    field.setTooltip(Tooltip.create(
+                        Component.translatable("gui.attributification.mappings.id_invalid")
+                    ));
+                }
+                case UNKNOWN -> {
+                    field.setTextColor(UNKNOWN_COLOR);
+                    field.setTooltip(Tooltip.create(
+                        Component.translatable("gui.attributification.mappings.id_unknown")
+                    ));
+                }
+                default -> {
+                    field.setTextColor(TEXT_COLOR);
+                    field.setTooltip(null);
+                }
+            }
         }
 
         @Override
@@ -486,7 +641,6 @@ class MappingEntryScreen extends CompatScreen {
                 Component.translatable(labelKey),
                 b -> action.run()
             ).build();
-            button.active = editable;
         }
 
         @Override
@@ -538,7 +692,7 @@ class MappingEntryScreen extends CompatScreen {
 
         /** Width available to the control once the label column is reserved. */
         private int widgetWidth(int entryWidth) {
-            return Math.max(60, entryWidth - labelColumnWidth() - LABEL_GAP);
+            return Math.max(60, entryWidth - labelColumnWidth - LABEL_GAP);
         }
 
         @Override
@@ -580,13 +734,18 @@ class MappingEntryScreen extends CompatScreen {
         }
     }
 
-    /** A {@link WidgetRow} holding a validating numeric text field. */
+    /**
+     * A label and a numeric text field.  Empty, malformed and non-finite text
+     * is invalid (never read as 0): the field turns red and Done is blocked.
+     */
     private class NumberRow extends Row {
 
+        private final String key;
         private final Component label;
         private final EditBox field;
 
-        NumberRow(String labelKey, double initial, Consumer<Double> setter) {
+        NumberRow(String labelKey, Consumer<Double> setter) {
+            this.key = labelKey;
             this.label = Component.translatable(labelKey);
             field = new EditBox(
                 font,
@@ -597,22 +756,19 @@ class MappingEntryScreen extends CompatScreen {
                 Component.translatable(labelKey)
             );
             field.setMaxLength(32);
-            field.setValue(EditableMapping.format(initial));
-            field.setEditable(editable);
+            field.setValue(numberText.getOrDefault(labelKey, ""));
             field.setResponder(value -> {
-                String trimmed = value.trim();
-                if (trimmed.isEmpty()) {
-                    setter.accept(0.0);
-                    field.setTextColor(0xFFFFFFFF);
-                    return;
-                }
-                try {
-                    setter.accept(Double.parseDouble(trimmed));
-                    field.setTextColor(0xFFFFFFFF);
-                } catch (NumberFormatException ignored) {
-                    field.setTextColor(0xFFFF5555);
-                }
+                numberText.put(key, value);
+                Double parsed = EditableMapping.parseNumber(value);
+                if (parsed != null) setter.accept(parsed);
+                revalidate();
             });
+            numberRows.add(this);
+        }
+
+        void setError(Component error) {
+            field.setTextColor(error == null ? TEXT_COLOR : INVALID_COLOR);
+            field.setTooltip(error == null ? null : Tooltip.create(error));
         }
 
         @Override
@@ -627,7 +783,7 @@ class MappingEntryScreen extends CompatScreen {
             boolean hovered,
             float delta
         ) {
-            int w = Math.max(60, entryWidth - labelColumnWidth() - LABEL_GAP);
+            int w = Math.max(60, entryWidth - labelColumnWidth - LABEL_GAP);
             int top = y + (entryHeight - WIDGET_H) / 2;
 
             ctx.text(
@@ -655,7 +811,10 @@ class MappingEntryScreen extends CompatScreen {
     }
 }
 //?} else {
-/*import java.util.List;
+/*import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -669,6 +828,7 @@ import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
@@ -678,8 +838,9 @@ import net.minecraft.network.chat.Component;
  * <p>
  * Every control lives inside an {@link ContainerObjectSelectionList} row, which gives us
  * vanilla scrolling, clipping and — crucially — correct focus routing, so text
- * fields stay focused while typing.  Text fields write straight into the model
- * on change; the row list is only rebuilt on explicit add/remove presses.
+ * fields stay focused while typing.  The screen edits a copy of the entry:
+ * Done hands the copy back (only when every number is valid), Cancel and Esc
+ * drop it.  The row list is only rebuilt on explicit add/remove presses.
  ^/
 class MappingEntryScreen extends Screen {
 
@@ -690,46 +851,74 @@ class MappingEntryScreen extends Screen {
     private static final int SEARCH_W = 22;
     private static final int REMOVE_W = 22;
     private static final int HEADER_HEIGHT = 33;
-    private static final int FOOTER_HEIGHT = 40;
+    private static final int FOOTER_HEIGHT = 50;
+
+    private static final int TEXT_COLOR = 0xFFFFFF;
+    private static final int INVALID_COLOR = 0xFF5555;
+    private static final int UNKNOWN_COLOR = 0xFFFF55;
+
+    private static final String EQUIVALENCE = "gui.attributification.mappings.equivalence";
+    private static final String CONVERSION_EQUIVALENCE =
+        "gui.attributification.mappings.conversion_equivalence";
+    private static final String SUBTRACT_VALUE = "gui.attributification.mappings.subtract_value";
 
     private final Screen parent;
+    private final EditableMapping original;
+    /^* The copy being edited; it reaches the file only through {@link #onDone}. ^/
     private final EditableMapping mapping;
-    private final boolean editable;
+    private final Consumer<EditableMapping> onDone;
+    /^* Text of each number field, kept across row rebuilds so a half-typed value survives. ^/
+    private final Map<String, String> numberText = new HashMap<>();
+    private final List<NumberRow> numberRows = new ArrayList<>();
+    private final List<IdRow> idRows = new ArrayList<>();
 
     private OptionListWidget list;
     private Button doneButton;
+    private Button cancelButton;
+    private int labelColumnWidth;
+    /^* Why Done is disabled, shown above the buttons; {@code null} when everything is valid. ^/
+    private Component problem;
+    private int seenAttributesVersion;
 
     MappingEntryScreen(
         Screen parent,
-        EditableMapping mapping,
-        boolean editable
+        EditableMapping original,
+        Consumer<EditableMapping> onDone
     ) {
-        super(
-            Component.translatable(
-                editable
-                    ? "gui.attributification.mappings.entry_edit"
-                    : "gui.attributification.mappings.entry_view"
-            )
-        );
+        super(Component.translatable("gui.attributification.mappings.entry_edit"));
         this.parent = parent;
-        this.mapping = mapping;
-        this.editable = editable;
+        this.original = original;
+        this.mapping = original.copy();
+        this.onDone = onDone;
+        numberText.put(EQUIVALENCE, EditableMapping.format(mapping.equivalence));
+        numberText.put(
+            CONVERSION_EQUIVALENCE,
+            EditableMapping.format(mapping.conversionEquivalence)
+        );
+        numberText.put(SUBTRACT_VALUE, EditableMapping.format(mapping.subtractValue));
+        seenAttributesVersion = MappingsScreen.attributesVersion();
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
 
     @Override
     protected void init() {
+        labelColumnWidth = computeLabelColumnWidth();
         list = new OptionListWidget();
 
         doneButton = Button.builder(
-            CommonComponents.GUI_DONE, b -> onClose()
+            CommonComponents.GUI_DONE, b -> done()
+        ).bounds(0, 0, 80, 20).build();
+        cancelButton = Button.builder(
+            CommonComponents.GUI_CANCEL, b -> onClose()
         ).bounds(0, 0, 80, 20).build();
 
         addRenderableWidget(list);
         addRenderableWidget(doneButton);
+        addRenderableWidget(cancelButton);
 
         refreshPositions();
+        revalidate();
     }
 
     @Override
@@ -747,12 +936,112 @@ class MappingEntryScreen extends Screen {
         //?} else {
         /^list.updateSize(width, height, HEADER_HEIGHT, height - FOOTER_HEIGHT);
         ^///?}
-        doneButton.setPosition((width - 80) / 2, height - FOOTER_HEIGHT + 10);
+        int footerY = height - FOOTER_HEIGHT + 15;
+        doneButton.setPosition(width / 2 - 84, footerY);
+        cancelButton.setPosition(width / 2 + 4, footerY);
+    }
+
+    // ── Done / Cancel ─────────────────────────────────────────────────────
+
+    private void done() {
+        revalidate();
+        if (problem != null) return;
+        onDone.accept(mapping);
+        minecraft.setScreen(parent);
+    }
+
+    /^* Cancel and Esc: the copy is dropped, after asking if it was changed. ^/
+    @Override
+    public void onClose() {
+        if (!changed()) {
+            minecraft.setScreen(parent);
+            return;
+        }
+        minecraft.setScreen(
+            new ConfirmScreen(
+                discard -> minecraft.setScreen(discard ? parent : this),
+                Component.translatable("gui.attributification.mappings.confirm_discard"),
+                Component.translatable(
+                    "gui.attributification.mappings.confirm_discard.entry"
+                )
+            )
+        );
+    }
+
+    private boolean changed() {
+        for (String text : numberText.values()) {
+            if (EditableMapping.parseNumber(text) == null) return true;
+        }
+        return !EditableMapping.snapshot(null, List.of(mapping)).equals(
+            EditableMapping.snapshot(null, List.of(original))
+        );
+    }
+
+    /^*
+     * Checks the number fields like the server does: each must hold a finite
+     * number, and the divisor may not be 0. Done stays disabled until they do.
+     ^/
+    private void revalidate() {
+        Component found = null;
+        for (NumberRow row : numberRows) {
+            boolean valid = EditableMapping.parseNumber(numberText.get(row.key)) != null;
+            Component error = valid
+                ? null
+                : Component.translatable("gui.attributification.mappings.invalid.number");
+            row.setError(error);
+            if (found == null) found = error;
+        }
+        if (found == null) {
+            found = EditableMapping.numberProblem(
+                mapping.equivalence,
+                mapping.conversionEquivalence,
+                mapping.subtractValue
+            );
+            if (found != null) {
+                for (NumberRow row : numberRows) {
+                    if (!row.key.equals(SUBTRACT_VALUE)) row.setError(found);
+                }
+            }
+        }
+        problem = found == null ? null : found.copy().withStyle(ChatFormatting.RED);
+        if (doneButton != null) {
+            doneButton.active = found == null;
+            doneButton.setTooltip(found == null ? null : Tooltip.create(found));
+        }
     }
 
     @Override
-    public void onClose() {
-        minecraft.setScreen(parent);
+    public void tick() {
+        super.tick();
+        // The attribute list may arrive after the screen opened.
+        int version = MappingsScreen.attributesVersion();
+        if (version != seenAttributesVersion) {
+            seenAttributesVersion = version;
+            for (IdRow row : idRows) row.refreshState();
+        }
+    }
+
+    @Override
+    public void render(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+        super.render(ctx, mouseX, mouseY, delta);
+
+        ctx.drawCenteredString(
+            font,
+            title,
+            width / 2,
+            12,
+            0xFFFFFF
+        );
+
+        if (problem != null) {
+            ctx.drawCenteredString(
+                font,
+                problem,
+                width / 2,
+                height - FOOTER_HEIGHT + 3,
+                0xFFFFFFFF
+            );
+        }
     }
 
     @Override
@@ -760,26 +1049,13 @@ class MappingEntryScreen extends Screen {
         return false;
     }
 
-    @Override
-    public void render(GuiGraphics context, int mouseX, int mouseY, float delta) {
-        super.render(context, mouseX, mouseY, delta);
-
-        context.drawCenteredString(
-            font,
-            title,
-            width / 2,
-            12,
-            0xFFFFFF
-        );
-    }
-
     /^* Widest label text, so the widget column never overlaps a label. ^/
-    private int labelColumnWidth() {
+    private int computeLabelColumnWidth() {
         int max = 0;
         for (String key : new String[] {
-            "gui.attributification.mappings.equivalence",
-            "gui.attributification.mappings.conversion_equivalence",
-            "gui.attributification.mappings.subtract_value",
+            EQUIVALENCE,
+            CONVERSION_EQUIVALENCE,
+            SUBTRACT_VALUE,
             "gui.attributification.mappings.mode",
             "gui.attributification.mappings.operation_conversion",
         }) {
@@ -825,6 +1101,8 @@ class MappingEntryScreen extends Screen {
         void rebuild() {
             double scroll = getScrollAmount();
             clearEntries();
+            idRows.clear();
+            numberRows.clear();
 
             // ── Sources ───────────────────────────────────────────────────
             addEntry(
@@ -880,27 +1158,14 @@ class MappingEntryScreen extends Screen {
                     Component.translatable("gui.attributification.mappings.tuning")
                 )
             );
+            addEntry(new NumberRow(EQUIVALENCE, v -> mapping.equivalence = v));
             addEntry(
                 new NumberRow(
-                    "gui.attributification.mappings.equivalence",
-                    mapping.equivalence,
-                    v -> mapping.equivalence = v
-                )
-            );
-            addEntry(
-                new NumberRow(
-                    "gui.attributification.mappings.conversion_equivalence",
-                    mapping.conversionEquivalence,
+                    CONVERSION_EQUIVALENCE,
                     v -> mapping.conversionEquivalence = v
                 )
             );
-            addEntry(
-                new NumberRow(
-                    "gui.attributification.mappings.subtract_value",
-                    mapping.subtractValue,
-                    v -> mapping.subtractValue = v
-                )
-            );
+            addEntry(new NumberRow(SUBTRACT_VALUE, v -> mapping.subtractValue = v));
             addEntry(
                 new WidgetRow(
                     "gui.attributification.mappings.mode",
@@ -934,6 +1199,11 @@ class MappingEntryScreen extends Screen {
                             .withValues(EditableMapping.OpConversion.values())
                             .withInitialValue(mapping.operationConversion)
                             .displayOnlyValue()
+                            .withTooltip(op -> Tooltip.create(
+                                Component.translatable(
+                                    "gui.attributification.mappings.operationConversion.desc"
+                                )
+                            ))
                             .create(
                                 0,
                                 0,
@@ -949,6 +1219,7 @@ class MappingEntryScreen extends Screen {
             );
 
             setScrollAmount(scroll);
+            revalidate();
         }
     }
 
@@ -1016,7 +1287,8 @@ class MappingEntryScreen extends Screen {
     /^*
      * One attribute ID: a text field, a search button, and a remove button.
      * The field writes into {@code list[index]} directly — no rebuild — so
-     * typing never loses focus.
+     * typing never loses focus.  A malformed ID turns red, an ID no attribute
+     * has turns yellow.
      ^/
     private class IdRow extends Row {
 
@@ -1045,7 +1317,6 @@ class MappingEntryScreen extends Screen {
             //?} else {
             /^field.moveCursorToStart();
             ^///?}
-            field.setEditable(editable);
             field.setHint(
                 Component.translatable(
                     "gui.attributification.mappings.attribute_id"
@@ -1053,15 +1324,15 @@ class MappingEntryScreen extends Screen {
             );
             field.setResponder(value -> {
                 if (index < backing.size()) backing.set(index, value.trim());
+                refreshState();
             });
 
             searchBtn = Button.builder(
-                Component.literal("…"),
+                Component.translatable("gui.attributification.mappings.search_btn"),
                 b ->
                     minecraft.setScreen(
                         new AttributeSearchScreen(
                             MappingEntryScreen.this,
-                            MappingsScreen.attributes(),
                             selected -> {
                                 if (index < backing.size()) {
                                     backing.set(index, selected);
@@ -1072,6 +1343,7 @@ class MappingEntryScreen extends Screen {
                                 //?} else {
                                 /^field.moveCursorToStart();
                                 ^///?}
+                                refreshState();
                             }
                         )
                     )
@@ -1084,11 +1356,17 @@ class MappingEntryScreen extends Screen {
                         )
                     )
                 )
+                .createNarration(
+                    message -> Component.translatable(
+                        "gui.attributification.mappings.search_tooltip"
+                    )
+                )
                 .build();
-            searchBtn.active = editable;
 
             removeBtn = Button.builder(
-                Component.literal("✕").withStyle(ChatFormatting.RED),
+                Component.translatable(
+                    "gui.attributification.mappings.remove_btn"
+                ).withStyle(ChatFormatting.RED),
                 b -> {
                     if (index < backing.size()) {
                         backing.remove(index);
@@ -1100,12 +1378,45 @@ class MappingEntryScreen extends Screen {
                 .tooltip(
                     Tooltip.create(
                         Component.translatable(
-                            "gui.attributification.mappings.remove_mapping"
+                            "gui.attributification.mappings.remove_id"
                         )
                     )
                 )
+                .createNarration(
+                    message -> Component.translatable(
+                        "gui.attributification.mappings.remove_id"
+                    )
+                )
                 .build();
-            removeBtn.active = editable;
+
+            idRows.add(this);
+            refreshState();
+        }
+
+        /^* Colours the field by what the server would make of the ID. ^/
+        void refreshState() {
+            EditableMapping.IdState state = EditableMapping.idState(
+                field.getValue(),
+                MappingsScreen.knownAttributes()
+            );
+            switch (state) {
+                case INVALID -> {
+                    field.setTextColor(INVALID_COLOR);
+                    field.setTooltip(Tooltip.create(
+                        Component.translatable("gui.attributification.mappings.id_invalid")
+                    ));
+                }
+                case UNKNOWN -> {
+                    field.setTextColor(UNKNOWN_COLOR);
+                    field.setTooltip(Tooltip.create(
+                        Component.translatable("gui.attributification.mappings.id_unknown")
+                    ));
+                }
+                default -> {
+                    field.setTextColor(TEXT_COLOR);
+                    field.setTooltip(null);
+                }
+            }
         }
 
         @Override
@@ -1160,7 +1471,6 @@ class MappingEntryScreen extends Screen {
                 Component.translatable(labelKey),
                 b -> action.run()
             ).build();
-            button.active = editable;
         }
 
         @Override
@@ -1213,7 +1523,7 @@ class MappingEntryScreen extends Screen {
 
         /^* Width available to the control once the label column is reserved. ^/
         private int widgetWidth(int entryWidth) {
-            return Math.max(60, entryWidth - labelColumnWidth() - LABEL_GAP);
+            return Math.max(60, entryWidth - labelColumnWidth - LABEL_GAP);
         }
 
         @Override
@@ -1256,13 +1566,18 @@ class MappingEntryScreen extends Screen {
         }
     }
 
-    /^* A {@link WidgetRow} holding a validating numeric text field. ^/
+    /^*
+     * A label and a numeric text field.  Empty, malformed and non-finite text
+     * is invalid (never read as 0): the field turns red and Done is blocked.
+     ^/
     private class NumberRow extends Row {
 
+        private final String key;
         private final Component label;
         private final EditBox field;
 
-        NumberRow(String labelKey, double initial, Consumer<Double> setter) {
+        NumberRow(String labelKey, Consumer<Double> setter) {
+            this.key = labelKey;
             this.label = Component.translatable(labelKey);
             field = new EditBox(
                 font,
@@ -1273,27 +1588,24 @@ class MappingEntryScreen extends Screen {
                 Component.translatable(labelKey)
             );
             field.setMaxLength(32);
-            field.setValue(EditableMapping.format(initial));
+            field.setValue(numberText.getOrDefault(labelKey, ""));
             //? if >=1.20.2 {
             field.moveCursorToStart(false);
             //?} else {
             /^field.moveCursorToStart();
             ^///?}
-            field.setEditable(editable);
             field.setResponder(value -> {
-                String trimmed = value.trim();
-                if (trimmed.isEmpty()) {
-                    setter.accept(0.0);
-                    field.setTextColor(0xFFFFFF);
-                    return;
-                }
-                try {
-                    setter.accept(Double.parseDouble(trimmed));
-                    field.setTextColor(0xFFFFFF);
-                } catch (NumberFormatException ignored) {
-                    field.setTextColor(0xFF5555);
-                }
+                numberText.put(key, value);
+                Double parsed = EditableMapping.parseNumber(value);
+                if (parsed != null) setter.accept(parsed);
+                revalidate();
             });
+            numberRows.add(this);
+        }
+
+        void setError(Component error) {
+            field.setTextColor(error == null ? TEXT_COLOR : INVALID_COLOR);
+            field.setTooltip(error == null ? null : Tooltip.create(error));
         }
 
         @Override
@@ -1309,7 +1621,7 @@ class MappingEntryScreen extends Screen {
             boolean hovered,
             float delta
         ) {
-            int w = Math.max(60, entryWidth - labelColumnWidth() - LABEL_GAP);
+            int w = Math.max(60, entryWidth - labelColumnWidth - LABEL_GAP);
             int top = y + (entryHeight - WIDGET_H) / 2;
 
             ctx.drawString(
