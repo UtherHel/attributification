@@ -4,6 +4,7 @@ package dev.utherhel.attributification.mixin;
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
 import dev.utherhel.attributification.util.AttributeRedirects;
+import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
 import java.util.UUID;
 import net.minecraft.resources.ResourceLocation;
@@ -44,6 +45,83 @@ public abstract class EntityAttributeInstanceMixin {
     @ModifyVariable(method = "addOrReplacePermanentModifier", at = @At("HEAD"), argsOnly = true)
     private AttributeModifier convertReplacedModifier(AttributeModifier modifier) {
         return convertAddedModifier(modifier);
+    }
+    //?}
+
+    /**
+     * fullReplacement: a modifier added to the source's own instance through a source lookup goes, converted,
+     * to the target instance instead, so the source stays at its base and the bonus is not lost. A modifier the
+     * target already holds under that id is replaced (the source's own checks cannot see it there).
+     */
+    @Inject(method = {"addTransientModifier", "addOrUpdateTransientModifier"}, at = @At("HEAD"), cancellable = true)
+    private void forwardTransientModifier(AttributeModifier modifier, CallbackInfo ci) {
+        if (attributification$forward(modifier, false)) ci.cancel();
+    }
+
+    @Inject(method = "addPermanentModifier", at = @At("HEAD"), cancellable = true)
+    private void forwardPermanentModifier(AttributeModifier modifier, CallbackInfo ci) {
+        if (attributification$forward(modifier, true)) ci.cancel();
+    }
+
+    //? if >=1.21 {
+    @Inject(method = "addOrReplacePermanentModifier", at = @At("HEAD"), cancellable = true)
+    private void forwardReplacedModifier(AttributeModifier modifier, CallbackInfo ci) {
+        if (attributification$forward(modifier, true)) ci.cancel();
+    }
+    //?}
+
+    @Unique
+    private boolean attributification$forward(AttributeModifier modifier, boolean permanent) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null) return false;
+        AttributeInstance target = pending.forwardTarget();
+        if (target == null) return false;
+        AttributeModifier converted = AttributeUtils.convertModifier(modifier, pending.forwardMapping());
+        pending.keepAcross(() -> {
+            AttributeModifier existing = target.getModifier(converted.id());
+            if (existing != null) target.removeModifier(existing);
+            if (permanent) {
+                target.addPermanentModifier(converted);
+            } else {
+                target.addTransientModifier(converted);
+            }
+        });
+        if (AttributificationLogger.isInfoEnabled()) {
+            AttributificationLogger.info("[EntityAttributeInstance] Full replacement: moved modifier " + modifier.id() + " to the target, "
+                + modifier.amount() + " -> " + converted.amount());
+        }
+        return true;
+    }
+
+    /**
+     * fullReplacement: modifiers added through a source lookup sit on the target, so reads of a modifier through
+     * that lookup also find it there (a mod that checks before adding does not add it again).
+     */
+    @Inject(method = "getModifier", at = @At("RETURN"), cancellable = true)
+    //? if >=1.21 {
+    private void forwardedModifier(ResourceLocation id, CallbackInfoReturnable<AttributeModifier> cir) {
+    //?} else {
+    /*private void forwardedModifier(UUID id, CallbackInfoReturnable<AttributeModifier> cir) {
+    *///?}
+        if (cir.getReturnValue() != null) return;
+        ModifierRedirect pending = ModifierRedirect.peek((AttributeInstance) (Object) this);
+        AttributeInstance target = pending != null ? pending.forwardTarget() : null;
+        if (target == null) return;
+        AttributeModifier[] found = new AttributeModifier[1];
+        pending.keepAcross(() -> found[0] = target.getModifier(id));
+        if (found[0] != null) cir.setReturnValue(found[0]);
+    }
+
+    //? if >=1.21 {
+    @Inject(method = "hasModifier", at = @At("RETURN"), cancellable = true)
+    private void hasForwardedModifier(ResourceLocation id, CallbackInfoReturnable<Boolean> cir) {
+        if (cir.getReturnValueZ()) return;
+        ModifierRedirect pending = ModifierRedirect.peek((AttributeInstance) (Object) this);
+        AttributeInstance target = pending != null ? pending.forwardTarget() : null;
+        if (target == null) return;
+        boolean[] found = new boolean[1];
+        pending.keepAcross(() -> found[0] = target.hasModifier(id));
+        if (found[0]) cir.setReturnValue(true);
     }
     //?}
 
@@ -129,6 +207,11 @@ public abstract class EntityAttributeInstanceMixin {
     private void removeFromPartnersById(UUID id, CallbackInfo ci) {
         removeIdFromPartners(id);
     }
+
+    @Inject(method = "removePermanentModifier", at = @At("HEAD"))
+    private void removePermanentFromPartners(UUID id, CallbackInfoReturnable<Boolean> cir) {
+        removeIdFromPartners(id);
+    }
     *///?}
 
     @Unique
@@ -199,6 +282,7 @@ public abstract class EntityAttributeInstanceMixin {
 /*import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
 import dev.utherhel.attributification.util.AttributeRedirects;
+import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
 import java.util.UUID;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -232,6 +316,59 @@ public abstract class EntityAttributeInstanceMixin {
         if (pending == null || pending.mapping() == null) return modifier;
         AttributeModifier converted = convert(modifier, pending.mapping());
         return converted != null ? converted : modifier;
+    }
+
+    /^*
+     * fullReplacement: a modifier added to the source's own instance through a source lookup goes, converted,
+     * to the target instance instead, so the source stays at its base and the bonus is not lost. A modifier the
+     * target already holds under that id is replaced (the source's own checks cannot see it there).
+     ^/
+    @Inject(method = "addTransientModifier", at = @At("HEAD"), cancellable = true)
+    private void forwardTransientModifier(AttributeModifier modifier, CallbackInfo ci) {
+        if (attributification$forward(modifier, false)) ci.cancel();
+    }
+
+    @Inject(method = "addPermanentModifier", at = @At("HEAD"), cancellable = true)
+    private void forwardPermanentModifier(AttributeModifier modifier, CallbackInfo ci) {
+        if (attributification$forward(modifier, true)) ci.cancel();
+    }
+
+    @Unique
+    private boolean attributification$forward(AttributeModifier modifier, boolean permanent) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null) return false;
+        AttributeInstance target = pending.forwardTarget();
+        if (target == null) return false;
+        AttributeModifier converted = AttributeUtils.convertModifier(modifier, pending.forwardMapping());
+        pending.keepAcross(() -> {
+            AttributeModifier existing = target.getModifier(converted.getId());
+            if (existing != null) target.removeModifier(existing);
+            if (permanent) {
+                target.addPermanentModifier(converted);
+            } else {
+                target.addTransientModifier(converted);
+            }
+        });
+        if (AttributificationLogger.isInfoEnabled()) {
+            AttributificationLogger.info("[EntityAttributeInstance] Full replacement: moved modifier " + modifier.getId() + " to the target, "
+                + modifier.getAmount() + " -> " + converted.getAmount());
+        }
+        return true;
+    }
+
+    /^*
+     * fullReplacement: modifiers added through a source lookup sit on the target, so reads of a modifier through
+     * that lookup also find it there (a mod that checks before adding does not add it again).
+     ^/
+    @Inject(method = "getModifier", at = @At("RETURN"), cancellable = true)
+    private void forwardedModifier(UUID id, CallbackInfoReturnable<AttributeModifier> cir) {
+        if (cir.getReturnValue() != null) return;
+        ModifierRedirect pending = ModifierRedirect.peek((AttributeInstance) (Object) this);
+        AttributeInstance target = pending != null ? pending.forwardTarget() : null;
+        if (target == null) return;
+        AttributeModifier[] found = new AttributeModifier[1];
+        pending.keepAcross(() -> found[0] = target.getModifier(id));
+        if (found[0] != null) cir.setReturnValue(found[0]);
     }
 
     /^*
@@ -300,6 +437,11 @@ public abstract class EntityAttributeInstanceMixin {
 
     @Inject(method = "removeModifier(Ljava/util/UUID;)V", at = @At("HEAD"))
     private void removeFromPartnersById(UUID id, CallbackInfo ci) {
+        removeIdFromPartners(id);
+    }
+
+    @Inject(method = "removePermanentModifier", at = @At("HEAD"))
+    private void removePermanentFromPartners(UUID id, CallbackInfoReturnable<Boolean> cir) {
         removeIdFromPartners(id);
     }
 

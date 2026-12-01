@@ -39,13 +39,16 @@ public final class AttributeRedirects {
         private final AttributeMappingEntry mapping;
         private final Object target;
         private final boolean redirects;
+        private final boolean forwards;
         private final String sourceId;
 
-        private Decision(long version, AttributeMappingEntry mapping, Object target, boolean redirects, String sourceId) {
+        private Decision(long version, AttributeMappingEntry mapping, Object target, boolean redirects, boolean forwards,
+                         String sourceId) {
             this.version = version;
             this.mapping = mapping;
             this.target = target;
             this.redirects = redirects;
+            this.forwards = forwards;
             this.sourceId = sourceId;
         }
 
@@ -63,6 +66,14 @@ public final class AttributeRedirects {
         /** Bidirectional mapping to another registered attribute: lookups of the source return the target instance. */
         public boolean redirects() {
             return redirects;
+        }
+
+        /**
+         * fullReplacement mapping to another registered attribute: lookups of the source return its own (frozen)
+         * instance, but modifiers added to it go to the target instance, converted (see {@link ModifierRedirect#forward}).
+         */
+        public boolean forwards() {
+            return forwards;
         }
 
         public String sourceId() {
@@ -107,14 +118,15 @@ public final class AttributeRedirects {
 
     private static Decision compute(Object attribute, long version) {
         AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-        if (unifier == null) return new Decision(version, null, null, false, null);
+        if (unifier == null) return new Decision(version, null, null, false, false, null);
         String sourceId = idOf(attribute);
         AttributeMappingEntry mapping = sourceId != null ? unifier.getMapping(sourceId) : null;
-        if (mapping == null) return new Decision(version, null, null, false, sourceId);
+        if (mapping == null) return new Decision(version, null, null, false, false, sourceId);
         Object target = mapping.isOnlyVisualChange() ? null : AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
         boolean redirects = target != null && target != attribute
             && !mapping.isFullReplacement() && !mapping.isUnidirectional();
-        return new Decision(version, mapping, target, redirects, sourceId);
+        boolean forwards = target != null && target != attribute && mapping.isFullReplacement();
+        return new Decision(version, mapping, target, redirects, forwards, sourceId);
     }
 
     @SuppressWarnings("unchecked")
@@ -157,9 +169,10 @@ public final class AttributeRedirects {
     public static Object[] removalPartners(State state, Object source) {
         Decision d = state.decision();
         Object[] past = state.pastTargets;
-        if (!d.redirects && past.length == 0) return NONE;
+        boolean moves = d.redirects || d.forwards;
+        if (!moves && past.length == 0) return NONE;
         ArrayList<Object> partners = new ArrayList<>(past.length + 1);
-        if (d.redirects) partners.add(d.target);
+        if (moves) partners.add(d.target);
         for (Object p : past) {
             if (p != source && !partners.contains(p)) partners.add(p);
         }

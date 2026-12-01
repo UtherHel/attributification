@@ -116,7 +116,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
-        if (!decision.redirects() && pastTargets.length == 0) return;
+        if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
             if (decision.redirects()) cir.setReturnValue(null);
             return;
@@ -124,6 +124,20 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         if (!AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
+            if (decision.forwards()) {
+                // fullReplacement: the source keeps its own (frozen) instance, modifiers added to it go to the target
+                Holder<Attribute> target = decision.target();
+                AttributeInstance own = self.getInstance(attribute);
+                AttributeInstance targetInstance = own != null && self.hasAttribute(target) ? self.getInstance(target) : null;
+                if (targetInstance != null) {
+                    AttributeRedirects.rememberTarget(state, target);
+                    ModifierRedirect.forward(own, self, AttributeRedirects.lookupPartners(state, attribute, attribute),
+                        targetInstance, decision.mapping());
+                    cir.setReturnValue(own);
+                    return;
+                }
+                // No target on this entity: the source works as a plain attribute, its modifiers stay on it
+            }
             if (decision.redirects()) {
                 Holder<Attribute> target = decision.target();
                 // CRITICAL: Check if entity actually has the target attribute
@@ -191,7 +205,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$isSuspended()) return;
+        if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
     }
@@ -211,7 +225,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$isSuspended()) return;
+        if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
         if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
@@ -282,8 +296,16 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             AttributeMap self = (AttributeMap) (Object) this;
             String sourceId = decision.sourceId();
 
-            // fullReplacement: return only base value (freeze source attribute)
+            // fullReplacement: return only base value (freeze source attribute), unless the entity has no target
             if (mapping.isFullReplacement()) {
+                if (!decision.forwards() || !self.hasAttribute(decision.<Holder<Attribute>>target())) {
+                    if (decision.forwards() && AttributificationLogger.isInfoEnabled()) {
+                        String targetId = AttributeUtils.getAttributeId(decision.<Holder<Attribute>>target());
+                        AttributificationLogger.infoOnce("missing " + sourceId + " " + targetId, "Some entities have no attribute " +
+                            targetId + ", the target of " + sourceId + ": on them " + sourceId + " keeps its own value");
+                    }
+                    return;
+                }
                 double baseValue = self.getBaseValue(attribute);
                 if (AttributificationLogger.isInfoEnabled()) {
                     AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId +
@@ -479,7 +501,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
-        if (!decision.redirects() && pastTargets.length == 0) return;
+        if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
             if (decision.redirects()) cir.setReturnValue(null);
             return;
@@ -487,6 +509,20 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         if (!AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
+            if (decision.forwards()) {
+                // fullReplacement: the source keeps its own (frozen) instance, modifiers added to it go to the target
+                Attribute target = decision.target();
+                AttributeInstance own = self.getInstance(attribute);
+                AttributeInstance targetInstance = own != null && self.hasAttribute(target) ? self.getInstance(target) : null;
+                if (targetInstance != null) {
+                    AttributeRedirects.rememberTarget(state, target);
+                    ModifierRedirect.forward(own, self, AttributeRedirects.lookupPartners(state, attribute, attribute),
+                        targetInstance, decision.mapping());
+                    cir.setReturnValue(own);
+                    return;
+                }
+                // No target on this entity: the source works as a plain attribute, its modifiers stay on it
+            }
             if (decision.redirects()) {
                 Attribute target = decision.target();
                 // CRITICAL: Check if entity actually has the target attribute
@@ -550,7 +586,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$isSuspended()) return;
+        if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
     }
@@ -566,7 +602,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$isSuspended()) return;
+        if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
         if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
@@ -631,8 +667,16 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             AttributeMap self = (AttributeMap) (Object) this;
             String sourceId = decision.sourceId();
 
-            // fullReplacement: return only base value (freeze source attribute)
+            // fullReplacement: return only base value (freeze source attribute), unless the entity has no target
             if (mapping.isFullReplacement()) {
+                if (!decision.forwards() || !self.hasAttribute(decision.<Attribute>target())) {
+                    if (decision.forwards() && AttributificationLogger.isInfoEnabled()) {
+                        String targetId = AttributeUtils.getAttributeId(decision.<Attribute>target());
+                        AttributificationLogger.infoOnce("missing " + sourceId + " " + targetId, "Some entities have no attribute " +
+                            targetId + ", the target of " + sourceId + ": on them " + sourceId + " keeps its own value");
+                    }
+                    return;
+                }
                 double baseValue = self.getBaseValue(attribute);
                 if (AttributificationLogger.isInfoEnabled()) {
                     AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId +
