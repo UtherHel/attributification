@@ -103,7 +103,7 @@ public final class MappingCompiler {
         return out;
     }
 
-    private static String namespaceOf(String id) {
+    static String namespaceOf(String id) {
         int colon = id.indexOf(':');
         return colon > 0 ? id.substring(0, colon) : "";
     }
@@ -599,7 +599,7 @@ public final class MappingCompiler {
                         source +
                         "': the one into '" +
                         candidate.mapping().primaryTarget() +
-                        "' (later datapack or file) replaces the one into '" +
+                        "' (later data pack or file) replaces the one into '" +
                         previous.mapping().primaryTarget() +
                         "'. Remove one of them if this is not intended"
                 );
@@ -608,7 +608,7 @@ public final class MappingCompiler {
         if (duplicates > MAX_DUPLICATE_LINES) {
             log.accept(
                 "... and " + (duplicates - MAX_DUPLICATE_LINES) +
-                    " more duplicate mapping(s) (the later datapack or file wins)"
+                    " more duplicate mapping(s) (the later data pack or file wins)"
             );
         }
 

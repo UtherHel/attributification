@@ -54,7 +54,7 @@ public final class DatapackConfigLoader {
         List<Candidate> candidates = findConfigs(resourceManager);
         if (candidates.isEmpty()) {
             AttributificationLogger.info(
-                "No datapack config found, using platform config"
+                "No data pack config found: using the log level from the mod config file"
             );
             return;
         }
@@ -101,7 +101,7 @@ public final class DatapackConfigLoader {
 
     /** Reads one config file; false if it could not be read, so the next one is tried. */
     private static boolean read(Candidate candidate) {
-        String where = candidate.id() + " (datapack " + candidate.resource().sourcePackId() + ")";
+        String where = candidate.id() + " (data pack " + candidate.resource().sourcePackId() + ")";
         try (
             Reader reader = new InputStreamReader(
                 candidate.resource().open(),
@@ -111,7 +111,7 @@ public final class DatapackConfigLoader {
             JsonElement parsed = JsonParser.parseReader(reader);
             if (parsed == null || !parsed.isJsonObject()) {
                 AttributificationLogger.warn(
-                    "Skipping datapack config " + where + ": it is not a JSON object. Write it as {\"logLevel\": \"WARNINGS\"}"
+                    "Skipping data pack config " + where + ": it is not a JSON object. Write it as {\"logLevel\": \"WARNINGS\"}"
                 );
                 return false;
             }
@@ -125,7 +125,7 @@ public final class DatapackConfigLoader {
                     );
                     logLevelOverride = level;
                     AttributificationLogger.info(
-                        "Loaded logLevel '" + level + "' from datapack config: " + where
+                        "Loaded logLevel '" + level + "' from data pack config: " + where
                     );
                 } catch (IllegalArgumentException e) {
                     AttributificationLogger.warn(
@@ -137,7 +137,7 @@ public final class DatapackConfigLoader {
             return true;
         } catch (Exception e) {
             AttributificationLogger.warn(
-                "Skipping datapack config " + where + ": it could not be read (" + e + "). Fix it and run /reload"
+                "Skipping data pack config " + where + ": it could not be read (" + e + "). Fix it and run /reload"
             );
             return false;
         }

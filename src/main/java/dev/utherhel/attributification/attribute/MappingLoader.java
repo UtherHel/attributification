@@ -151,7 +151,7 @@ public final class MappingLoader {
         List<String> knownIds = List.of();
         if (result.isEmpty()) {
             AttributificationLogger.info(
-                "No attribute mappings found in the datapacks (data/<namespace>/attributification/mappings/*.json): no attributes are converted"
+                "No attribute mappings found in the data packs (data/<namespace>/attributification/mappings/*.json): no attributes are converted"
             );
             compiled = List.of();
         } else {
@@ -169,13 +169,6 @@ public final class MappingLoader {
                 AttributificationLogger::info
             );
             problems += compileProblems[0];
-            AttributificationLogger.info(
-                "Loaded " +
-                    result.size() +
-                    " attribute mappings from datapacks (" +
-                    compiled.size() +
-                    " after expanding wildcards)"
-            );
             summarize(result.size(), compiled, knownIds, problems);
         }
 
@@ -266,23 +259,35 @@ public final class MappingLoader {
         return message.length() > 200 ? message.substring(0, 197) + "..." : message;
     }
 
-    /** One line: how many mappings work, wait for a mod, or have a problem. */
+    /**
+     * One line: how many mappings work, wait for a mod that is not installed, or name an unknown attribute.
+     * "Waiting" follows the rule of {@link MappingCompiler}: an unregistered ID whose mod is installed is a typo.
+     */
     private static void summarize(int entries, List<CompiledMapping> compiled, List<String> knownIds, int problems) {
         Set<String> known = new HashSet<>(knownIds);
+        Set<String> namespaces = MappingCompiler.namespaces(knownIds);
         int active = 0;
+        int waiting = 0;
         for (CompiledMapping mapping : compiled) {
-            if (!known.contains(mapping.primarySource())) continue;
+            String source = mapping.primarySource();
+            boolean sourceKnown = known.contains(source);
+            boolean anyTarget = false;
+            boolean targetTypo = false;
             for (String target : mapping.targets()) {
-                if (known.contains(target)) {
-                    active++;
-                    break;
-                }
+                if (known.contains(target)) anyTarget = true;
+                else if (namespaces.contains(MappingCompiler.namespaceOf(target))) targetTypo = true;
+            }
+            if (sourceKnown && anyTarget) {
+                active++;
+            } else if (sourceKnown ? !targetTypo : !namespaces.contains(MappingCompiler.namespaceOf(source))) {
+                waiting++;
             }
         }
+        int unknown = compiled.size() - active - waiting;
         AttributificationLogger.summary(
             entries + " attribute mapping entries (" + compiled.size() + " mappings after wildcards): " + active +
-                " active, " + (compiled.size() - active) +
-                " waiting for mods that are not installed" +
+                " active, " + waiting + " waiting for mods that are not installed" +
+                (unknown > 0 ? ", " + unknown + " with an unknown attribute ID" : "") +
                 (problems > 0 ? ", " + problems + " problem(s) (see the warnings above)" : "") + "."
         );
     }
@@ -332,7 +337,7 @@ public final class MappingLoader {
             readIds(obj, "source", false, sources, fileId);
             if (sources.isEmpty()) {
                 AttributificationLogger.warn(
-                    "Skipping " + fileId + ": it has no source. Add \"source\": \"namespace:path\""
+                    "Skipping " + fileId + ": it has no source. Add \"source\": \"mod_id:name\" (or \"sources\": [...])"
                 );
                 return null;
             }
@@ -344,7 +349,7 @@ public final class MappingLoader {
             readIds(obj, "target", true, targets, fileId);
             if (targets.isEmpty()) {
                 AttributificationLogger.warn(
-                    "Skipping " + fileId + ": it has no target. Add \"target\": \"namespace:path\""
+                    "Skipping " + fileId + ": it has no target. Add \"target\": \"mod_id:name\" (or \"targets\": [...])"
                 );
                 return null;
             }
