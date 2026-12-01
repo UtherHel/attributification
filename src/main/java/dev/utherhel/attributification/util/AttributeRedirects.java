@@ -5,6 +5,7 @@ import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 //? if >=1.20.5 {
@@ -95,6 +96,11 @@ public final class AttributeRedirects {
         public String sourceId() {
             return sourceId;
         }
+
+        /** The unifier version this decision was made for. */
+        public long version() {
+            return version;
+        }
     }
 
     /** The cached decision and the targets lookups of one attribute were redirected to in this session. */
@@ -161,7 +167,8 @@ public final class AttributeRedirects {
 
     /**
      * The sources whose mapping {@link Decision#creates() creates} this attribute as their target (none when
-     * it is no such target). Rebuilt when the unifier changes or attributes are registered.
+     * it is no such target), ordered by attribute id: a target several sources map to takes its base from the
+     * first of them the entity has. Rebuilt when the unifier changes or attributes are registered.
      */
     public static Object[] creatingSources(Object attribute) {
         long version = Attributifaction.getAttributeUnifierVersion(); // read before the unifier it is built from
@@ -186,7 +193,11 @@ public final class AttributeRedirects {
             }
         }
         HashMap<Object, Object[]> sources = new HashMap<>();
-        byTarget.forEach((target, list) -> sources.put(target, list.toArray()));
+        byTarget.forEach((target, list) -> {
+            // A fixed order, so the source a created target takes its base from does not depend on lookups
+            list.sort(Comparator.comparing(a -> String.valueOf(idOf(a))));
+            sources.put(target, list.toArray());
+        });
         return new CreatorIndex(version, registered, sources);
     }
 

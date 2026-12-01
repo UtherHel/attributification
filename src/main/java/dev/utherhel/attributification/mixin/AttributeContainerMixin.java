@@ -52,7 +52,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
 
     /**
      * Attributes this map already checked for a target to create ({@link #attributification$ensureTarget}),
-     * for the unifier version in {@link #attributification$ensuredVersion}; null until one is involved.
+     * for the unifier version in {@link #attributification$ensuredVersion}; null until a mapping that creates a
+     * target is involved, so most maps never allocate it.
      */
     @Unique
     private HashSet<Object> attributification$ensured;
@@ -61,58 +62,111 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private long attributification$ensuredVersion;
 
     /**
-     * Creates the target of a mapping on an entity that has its source but not the target, once per map
-     * and attribute: on a lookup of the source, or of the target (also while loading, so the target's saved
-     * record finds the instance it loads into). While the map loads, a lookup of a source creates nothing:
-     * its base may still be loaded, and a target without a saved record is then created from it afterwards.
+     * Above zero while this map creates a target or moves a source's record to it: the changes reported then
+     * (the created target, the source's moved modifiers) are queued instead of joining the sets of changed
+     * instances, which a caller may be walking at that moment (LivingEntity#refreshDirtyAttributes reads values
+     * while it walks them, and a read may create a target). They join at the next read of those sets
+     * ({@link #clearPendingBeforeRead}). A map is used on its entity's thread, so a plain counter is enough.
      */
     @Unique
-    private void attributification$ensureTarget(Object attribute) {
-        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+    private int attributification$creating;
+
+    @Unique
+    private ArrayList<AttributeInstance> attributification$unreported;
+
+    @Inject(method = "onAttributeModified", at = @At("HEAD"), cancellable = true)
+    private void deferWhileCreating(AttributeInstance instance, CallbackInfo ci) {
+        if (attributification$creating == 0) return;
+        if (attributification$unreported == null) attributification$unreported = new ArrayList<>(4);
+        if (!attributification$unreported.contains(instance)) attributification$unreported.add(instance);
+        ci.cancel();
+    }
+
+    /** Reports the changes queued while a target was created, unless one is being created now. */
+    @Unique
+    private void attributification$reportDeferred() {
+        ArrayList<AttributeInstance> unreported = attributification$unreported;
+        if (unreported == null || attributification$creating != 0) return;
+        attributification$unreported = null;
+        for (AttributeInstance instance : unreported) {
+            // A bidirectional source's own instance left the map when its record moved to the target
+            if (attributes.containsValue(instance)) onAttributeModified(instance);
+        }
+    }
+
+    /**
+     * Creates the target of a mapping on an entity that has its source but not the target, once per map
+     * and attribute: on a lookup of the source ({@code decision} is its decision), or of the target (also
+     * while loading, so the target's saved record finds the instance it loads into). While the map loads, a
+     * lookup of a source creates nothing: its base may still be loaded, and a target without a saved record
+     * is then created from it afterwards.
+     */
+    @Unique
+    private void attributification$ensureTarget(Object attribute, AttributeRedirects.Decision decision) {
         Object[] sources = AttributeRedirects.creatingSources(attribute);
         if (!decision.creates() && sources.length == 0) return;
         if (sources.length == 0 && attributification$isSuspended()) return;
-        long version = Attributifaction.getAttributeUnifierVersion();
+        // The version the decision was made for (read before the unifier it came from)
+        long version = decision.version();
         if (attributification$ensured == null || attributification$ensuredVersion != version) {
             attributification$ensured = new HashSet<>(4);
             attributification$ensuredVersion = version;
         }
         if (!attributification$ensured.add(attribute)) return;
-        if (decision.creates()) attributification$createTarget(attribute, decision);
-        for (Object source : sources) {
-            attributification$createTarget(source, AttributeRedirects.decision(source));
-        }
+        if (decision.creates()) attributification$createTarget(decision.target());
+        if (sources.length > 0) attributification$createTarget(attribute);
     }
 
     /**
-     * Adds the target instance when the map has the source (an instance or a default) and no target: it
-     * reports its changes like the map's own instances (sync and save), and its base is the source's,
-     * converted ({@link AttributeRedirects#createdTargetBase}).
+     * Adds the target instance when the map has a source of it (an instance or a default) and no target.
+     * Its base comes from one source, the same whichever source or the target is looked up first: the first
+     * of {@link AttributeRedirects#creatingSources} (ordered by attribute id) that this map has, converted by
+     * that source's mapping ({@link AttributeRedirects#createdTargetBase}). Then the own instance of every
+     * source moves to it ({@link #attributification$moveToCreated}). It reports its changes like the map's own
+     * instances (sync and save), queued while it is created ({@link #attributification$creating}).
      */
     @Unique
     @SuppressWarnings("unchecked")
-    private void attributification$createTarget(Object sourceAttribute, AttributeRedirects.Decision decision) {
-        if (!decision.creates()) return;
-        Holder<Attribute> source = (Holder<Attribute>) sourceAttribute;
-        Holder<Attribute> target = decision.target();
+    private void attributification$createTarget(Object targetAttribute) {
+        Holder<Attribute> target = (Holder<Attribute>) targetAttribute;
         if (attributes.get(target) != null || supplier.hasAttribute(target)) return;
-        AttributeInstance own = attributes.get(source);
-        double sourceBase;
-        if (own != null) {
-            sourceBase = own.getBaseValue();
-        } else if (supplier.hasAttribute(source)) {
-            sourceBase = supplier.getBaseValue(source);
-        } else {
-            return;
+        Object[] sources = AttributeRedirects.creatingSources(target);
+        Holder<Attribute> baseSource = attributification$baseSource(sources);
+        if (baseSource == null) return;
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(baseSource);
+        if (!decision.creates() || decision.target() != target) return;
+        AttributeInstance baseOwn = attributes.get(baseSource);
+        double sourceBase = baseOwn != null ? baseOwn.getBaseValue() : supplier.getBaseValue(baseSource);
+        attributification$creating++;
+        try {
+            AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
+            created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.value().getDefaultValue()));
+            attributes.put(target, created);
+            for (Object source : sources) {
+                AttributeInstance own = attributes.get(source);
+                AttributeRedirects.Decision sourceDecision = AttributeRedirects.decision(source);
+                if (own != null && sourceDecision.target() == target) {
+                    attributification$moveToCreated(source, own, created, sourceDecision);
+                }
+            }
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
+                    " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+            }
+        } finally {
+            attributification$creating--;
         }
-        AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
-        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.value().getDefaultValue()));
-        attributes.put(target, created);
-        if (own != null) attributification$moveToCreated(source, own, created, decision);
-        if (AttributificationLogger.isInfoEnabled()) {
-            AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
-                " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+    }
+
+    /** The source a created target takes its base from: the first of {@code sources} this map has, or null. */
+    @Unique
+    @SuppressWarnings("unchecked")
+    private Holder<Attribute> attributification$baseSource(Object[] sources) {
+        for (Object source : sources) {
+            Holder<Attribute> s = (Holder<Attribute>) source;
+            if (attributes.get(s) != null || supplier.hasAttribute(s)) return s;
         }
+        return null;
     }
 
     /**
@@ -163,15 +217,21 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             if (own == null || supplier.hasAttribute(target)) continue;
             AttributeInstance created = attributes.get(target);
             if (created == null) {
-                attributification$createTarget(attribute, decision);
+                attributification$createTarget(target);
                 continue;
             }
-            // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
-            // follows the source's loaded base (fullReplacement keeps the target's default base)
-            if (!loaded.contains(target) && !decision.mapping().isFullReplacement()) {
-                created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.value().getDefaultValue()));
+            attributification$creating++;
+            try {
+                // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
+                // follows the loaded base of the source it takes its base from (fullReplacement keeps the target's default)
+                if (!loaded.contains(target) && !decision.mapping().isFullReplacement()
+                    && attributification$baseSource(AttributeRedirects.creatingSources(target)) == attribute) {
+                    created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.value().getDefaultValue()));
+                }
+                attributification$moveToCreated(attribute, own, created, decision);
+            } finally {
+                attributification$creating--;
             }
-            attributification$moveToCreated(attribute, own, created, decision);
         }
     }
 
@@ -244,6 +304,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     *///?}
     private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
         ModifierRedirect.clear();
+        attributification$reportDeferred();
     }
 
     /**
@@ -253,9 +314,9 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private void redirectAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<AttributeInstance> cir) {
         ModifierRedirect.clear();
         if (attributification$loaded != null) attributification$loaded.add(attribute);
-        attributification$ensureTarget(attribute);
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
+        attributification$ensureTarget(attribute, decision);
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
@@ -322,8 +383,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "hasAttribute", at = @At("HEAD"), cancellable = true)
     private void redirectHasAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<Boolean> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             if (((AttributeMap) (Object) this).hasAttribute(decision.<Holder<Attribute>>target())) {
@@ -348,8 +409,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         CallbackInfoReturnable<Boolean> cir
     ) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
@@ -369,8 +430,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         CallbackInfoReturnable<Double> cir
     ) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
@@ -433,8 +494,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetValue(Holder<Attribute> attribute, CallbackInfoReturnable<Double> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange: return source value (no redirection)
         if (mapping == null || mapping.isOnlyVisualChange()) return;
@@ -506,8 +567,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getBaseValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetBaseValue(Holder<Attribute> attribute, CallbackInfoReturnable<Double> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange / fullReplacement: return the source's own base value (no conversion)
         if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
@@ -593,7 +654,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
 
     /^*
      * Attributes this map already checked for a target to create ({@link #attributification$ensureTarget}),
-     * for the unifier version in {@link #attributification$ensuredVersion}; null until one is involved.
+     * for the unifier version in {@link #attributification$ensuredVersion}; null until a mapping that creates a
+     * target is involved, so most maps never allocate it.
      ^/
     @Unique
     private HashSet<Object> attributification$ensured;
@@ -602,58 +664,111 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private long attributification$ensuredVersion;
 
     /^*
-     * Creates the target of a mapping on an entity that has its source but not the target, once per map
-     * and attribute: on a lookup of the source, or of the target (also while loading, so the target's saved
-     * record finds the instance it loads into). While the map loads, a lookup of a source creates nothing:
-     * its base may still be loaded, and a target without a saved record is then created from it afterwards.
+     * Above zero while this map creates a target or moves a source's record to it: the changes reported then
+     * (the created target, the source's moved modifiers) are queued instead of joining the sets of changed
+     * instances, which a caller may be walking at that moment (LivingEntity#refreshDirtyAttributes reads values
+     * while it walks them, and a read may create a target). They join at the next read of those sets
+     * ({@link #clearPendingBeforeRead}). A map is used on its entity's thread, so a plain counter is enough.
      ^/
     @Unique
-    private void attributification$ensureTarget(Object attribute) {
-        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+    private int attributification$creating;
+
+    @Unique
+    private ArrayList<AttributeInstance> attributification$unreported;
+
+    @Inject(method = "onAttributeModified", at = @At("HEAD"), cancellable = true)
+    private void deferWhileCreating(AttributeInstance instance, CallbackInfo ci) {
+        if (attributification$creating == 0) return;
+        if (attributification$unreported == null) attributification$unreported = new ArrayList<>(4);
+        if (!attributification$unreported.contains(instance)) attributification$unreported.add(instance);
+        ci.cancel();
+    }
+
+    /^* Reports the changes queued while a target was created, unless one is being created now. ^/
+    @Unique
+    private void attributification$reportDeferred() {
+        ArrayList<AttributeInstance> unreported = attributification$unreported;
+        if (unreported == null || attributification$creating != 0) return;
+        attributification$unreported = null;
+        for (AttributeInstance instance : unreported) {
+            // A bidirectional source's own instance left the map when its record moved to the target
+            if (attributes.containsValue(instance)) onAttributeModified(instance);
+        }
+    }
+
+    /^*
+     * Creates the target of a mapping on an entity that has its source but not the target, once per map
+     * and attribute: on a lookup of the source ({@code decision} is its decision), or of the target (also
+     * while loading, so the target's saved record finds the instance it loads into). While the map loads, a
+     * lookup of a source creates nothing: its base may still be loaded, and a target without a saved record
+     * is then created from it afterwards.
+     ^/
+    @Unique
+    private void attributification$ensureTarget(Object attribute, AttributeRedirects.Decision decision) {
         Object[] sources = AttributeRedirects.creatingSources(attribute);
         if (!decision.creates() && sources.length == 0) return;
         if (sources.length == 0 && attributification$isSuspended()) return;
-        long version = Attributifaction.getAttributeUnifierVersion();
+        // The version the decision was made for (read before the unifier it came from)
+        long version = decision.version();
         if (attributification$ensured == null || attributification$ensuredVersion != version) {
             attributification$ensured = new HashSet<>(4);
             attributification$ensuredVersion = version;
         }
         if (!attributification$ensured.add(attribute)) return;
-        if (decision.creates()) attributification$createTarget(attribute, decision);
-        for (Object source : sources) {
-            attributification$createTarget(source, AttributeRedirects.decision(source));
-        }
+        if (decision.creates()) attributification$createTarget(decision.target());
+        if (sources.length > 0) attributification$createTarget(attribute);
     }
 
     /^*
-     * Adds the target instance when the map has the source (an instance or a default) and no target: it
-     * reports its changes like the map's own instances (sync and save), and its base is the source's,
-     * converted ({@link AttributeRedirects#createdTargetBase}).
+     * Adds the target instance when the map has a source of it (an instance or a default) and no target.
+     * Its base comes from one source, the same whichever source or the target is looked up first: the first
+     * of {@link AttributeRedirects#creatingSources} (ordered by attribute id) that this map has, converted by
+     * that source's mapping ({@link AttributeRedirects#createdTargetBase}). Then the own instance of every
+     * source moves to it ({@link #attributification$moveToCreated}). It reports its changes like the map's own
+     * instances (sync and save), queued while it is created ({@link #attributification$creating}).
      ^/
     @Unique
     @SuppressWarnings("unchecked")
-    private void attributification$createTarget(Object sourceAttribute, AttributeRedirects.Decision decision) {
-        if (!decision.creates()) return;
-        Attribute source = (Attribute) sourceAttribute;
-        Attribute target = decision.target();
+    private void attributification$createTarget(Object targetAttribute) {
+        Attribute target = (Attribute) targetAttribute;
         if (attributes.get(target) != null || supplier.hasAttribute(target)) return;
-        AttributeInstance own = attributes.get(source);
-        double sourceBase;
-        if (own != null) {
-            sourceBase = own.getBaseValue();
-        } else if (supplier.hasAttribute(source)) {
-            sourceBase = supplier.getBaseValue(source);
-        } else {
-            return;
+        Object[] sources = AttributeRedirects.creatingSources(target);
+        Attribute baseSource = attributification$baseSource(sources);
+        if (baseSource == null) return;
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(baseSource);
+        if (!decision.creates() || decision.target() != target) return;
+        AttributeInstance baseOwn = attributes.get(baseSource);
+        double sourceBase = baseOwn != null ? baseOwn.getBaseValue() : supplier.getBaseValue(baseSource);
+        attributification$creating++;
+        try {
+            AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
+            created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.getDefaultValue()));
+            attributes.put(target, created);
+            for (Object source : sources) {
+                AttributeInstance own = attributes.get(source);
+                AttributeRedirects.Decision sourceDecision = AttributeRedirects.decision(source);
+                if (own != null && sourceDecision.target() == target) {
+                    attributification$moveToCreated(source, own, created, sourceDecision);
+                }
+            }
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
+                    " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+            }
+        } finally {
+            attributification$creating--;
         }
-        AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
-        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.getDefaultValue()));
-        attributes.put(target, created);
-        if (own != null) attributification$moveToCreated(source, own, created, decision);
-        if (AttributificationLogger.isInfoEnabled()) {
-            AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
-                " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+    }
+
+    /^* The source a created target takes its base from: the first of {@code sources} this map has, or null. ^/
+    @Unique
+    @SuppressWarnings("unchecked")
+    private Attribute attributification$baseSource(Object[] sources) {
+        for (Object source : sources) {
+            Attribute s = (Attribute) source;
+            if (attributes.get(s) != null || supplier.hasAttribute(s)) return s;
         }
+        return null;
     }
 
     /^*
@@ -704,15 +819,21 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             if (own == null || supplier.hasAttribute(target)) continue;
             AttributeInstance created = attributes.get(target);
             if (created == null) {
-                attributification$createTarget(attribute, decision);
+                attributification$createTarget(target);
                 continue;
             }
-            // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
-            // follows the source's loaded base (fullReplacement keeps the target's default base)
-            if (!loaded.contains(target) && !decision.mapping().isFullReplacement()) {
-                created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.getDefaultValue()));
+            attributification$creating++;
+            try {
+                // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
+                // follows the loaded base of the source it takes its base from (fullReplacement keeps the target's default)
+                if (!loaded.contains(target) && !decision.mapping().isFullReplacement()
+                    && attributification$baseSource(AttributeRedirects.creatingSources(target)) == attribute) {
+                    created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.getDefaultValue()));
+                }
+                attributification$moveToCreated(attribute, own, created, decision);
+            } finally {
+                attributification$creating--;
             }
-            attributification$moveToCreated(attribute, own, created, decision);
         }
     }
 
@@ -777,6 +898,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 3)
     private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
         ModifierRedirect.clear();
+        attributification$reportDeferred();
     }
 
     /^*
@@ -786,9 +908,9 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private void redirectAttribute(Attribute attribute, CallbackInfoReturnable<AttributeInstance> cir) {
         ModifierRedirect.clear();
         if (attributification$loaded != null) attributification$loaded.add(attribute);
-        attributification$ensureTarget(attribute);
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
+        attributification$ensureTarget(attribute, decision);
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
@@ -855,8 +977,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "hasAttribute(Lnet/minecraft/world/entity/ai/attributes/Attribute;)Z", at = @At("HEAD"), cancellable = true)
     private void redirectHasAttribute(Attribute attribute, CallbackInfoReturnable<Boolean> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             if (((AttributeMap) (Object) this).hasAttribute(decision.<Attribute>target())) {
@@ -877,8 +999,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         CallbackInfoReturnable<Boolean> cir
     ) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
@@ -894,8 +1016,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         CallbackInfoReturnable<Double> cir
     ) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         if (!(decision.redirects() || decision.forwards()) || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
@@ -952,8 +1074,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getValue(Lnet/minecraft/world/entity/ai/attributes/Attribute;)D", at = @At("HEAD"), cancellable = true)
     private void redirectGetValue(Attribute attribute, CallbackInfoReturnable<Double> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange: return source value (no redirection)
         if (mapping == null || mapping.isOnlyVisualChange()) return;
@@ -1025,8 +1147,8 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getBaseValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetBaseValue(Attribute attribute, CallbackInfoReturnable<Double> cir) {
         ModifierRedirect.clear();
-        attributification$ensureTarget(attribute);
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        attributification$ensureTarget(attribute, decision);
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange / fullReplacement: return the source's own base value (no conversion)
         if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
