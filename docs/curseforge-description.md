@@ -13,6 +13,7 @@ Install it on the server and on every client (in single player, your game is bot
 - **Mappings are data-pack files,** so you can ship them with a modpack, change them per world and apply them with `/reload`.
 - **Bonuses move at the right scale.** Spell Power's +6 Fire becomes +30% Fire Spell Power; a flat bonus can turn into a percentage.
 - **Tooltips and formulas of the other mod keep working.**
+- **Works on mobs too:** an entity that has the source attribute but not the target gets the target (in every mode but `onlyVisualChange`), so its bonuses still convert; the target is saved with the entity.
 - **Fallbacks:** list several targets, and the first one that is installed is used.
 - **Wildcards:** `spell_power:*` maps every attribute of a mod, `exclude` leaves some out.
 - **No double bonuses:** in `fullReplacement` mode the source attribute stays at its base value, so only the target's mod uses the bonus.
@@ -49,7 +50,7 @@ Boots with +6 Spell Power Earth now give +30% Geo Spell Power (6 / 20 = 0.3, add
 | `source` / `sources` | - | the attribute to replace, one ID or a list; `*` matches any part of the ID |
 | `target` / `targets` | - | where the bonuses go, one ID or a list: the first installed one is used; a `*` here is filled with what the source's `*` matched (`spell_power:*` to `mymod:*_power`) |
 | `exclude` | none | IDs (`*` allowed) that a wildcard source skips |
-| `mode` | `bidirectional` | `bidirectional`: bonuses go to the target, the source reads as the target × `equivalence`; `unidirectional`: bonuses go to the target, the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes, bonuses stay on the source; `fullReplacement`: bonuses go to the target, the source keeps its base value (on an entity without the target attribute, the source works as usual) |
+| `mode` | `bidirectional` | `bidirectional`: bonuses go to the target, the source reads as the target × `equivalence`; `unidirectional`: bonuses go to the target, the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes, bonuses stay on the source; `fullReplacement`: bonuses go to the target, the source keeps its base value |
 | `equivalence` | 1 | the source reads as the target's value times this; 0 is not allowed |
 | `conversionEquivalence` | 0 (use `equivalence`) | bonuses that reach the source (from items, effects, other mods) are divided by it on their way to the target |
 | `subtractValue` | 0 | taken off the target's value before `equivalence`, for attributes with different base values |
