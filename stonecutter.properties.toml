@@ -11,6 +11,8 @@ publish.status = "stable"
 publish.dry_run = true
 publish.modrinth = true
 publish.modrinth_id = "Kh7Ccq3T"
+# The only version that writes README.md to the Modrinth project page (any version would do: the text is the same)
+publish.modrinth_description_variant = "1.21.1-fabric"
 publish.curseforge = true
 publish.curseforge_id = "1465383"
 # On: publishMods also creates the GitHub release v<mod.version> (root project) and attaches the jars. It needs

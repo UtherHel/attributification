@@ -145,6 +145,12 @@ publishMods {
     if (publishMr) modrinth {
         projectId = sc.properties["publish.modrinth_id"]
         accessToken = modrinthToken
+        // Project page = README.md, written once per publish (by publish.modrinth_description_variant only);
+        // the version changelog = CHANGELOG-latest.md, sent with every version
+        val descriptionVariant: String = sc.properties["publish.modrinth_description_variant"]
+        if (project.name == descriptionVariant) {
+            projectDescription = providers.fileContents(rootProject.layout.projectDirectory.file("README.md")).asText
+        }
         minecraftVersions.addAll(compatibleVersions)
         requires("fabric-api")
     }

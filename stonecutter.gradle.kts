@@ -37,6 +37,12 @@ stonecutter parameters {
     }
 }
 
+// README.md reaches the Modrinth page from one version only (build.*.gradle.kts): it has to be a real version
+val descriptionVariant: String = sc.properties["publish.modrinth_description_variant"]
+if (sc.properties.getAs<Boolean>("publish.modrinth") && subprojects.none { it.name == descriptionVariant }) {
+    throw GradleException("publish.modrinth_description_variant = \"$descriptionVariant\" is not one of the versions")
+}
+
 publishMods {
     val token: String? = env.fetchOrNull("GITHUB_TOKEN")
     // publish.dry_run is on in the repository; -Ppublish.real=true makes a real run (see stonecutter.properties.toml)
