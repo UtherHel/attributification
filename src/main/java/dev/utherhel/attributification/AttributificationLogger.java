@@ -31,6 +31,14 @@ public final class AttributificationLogger {
         }
     }
 
+    /**
+     * True when {@link #info} messages are written (log level ALL). Cheap: check it before building a message
+     * by concatenation in code that runs every tick or every frame.
+     */
+    public static boolean isInfoEnabled() {
+        return getLogLevel().shouldLogInfo();
+    }
+
     public static void info(String message) {
         if (getLogLevel().shouldLogInfo()) {
             LOGGER.info(message);

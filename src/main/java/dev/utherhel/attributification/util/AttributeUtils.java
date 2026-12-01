@@ -1,12 +1,15 @@
 package dev.utherhel.attributification.util;
 
 //? if >=1.20.5 {
+import dev.utherhel.attributification.config.AttributeMappingEntry;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 
 /**
  * Utility class for common attribute operations used across mixins.
@@ -17,13 +20,17 @@ import net.minecraft.world.entity.ai.attributes.Attribute;
  */
 public class AttributeUtils {
     
-    // Cache for parsed attribute ids to avoid repeated creation
-    private static final ConcurrentHashMap<String, ResourceLocation> identifierCache = new ConcurrentHashMap<>();
+    // Cache for parsed attribute ids; Optional.empty() remembers an id that is not a valid resource location
+    private static final ConcurrentHashMap<String, Optional<ResourceLocation>> identifierCache = new ConcurrentHashMap<>();
     
     // Shared cache for RegistryEntry<EntityAttribute> -> String ID mapping (used by all mixins)
     // This avoids repeated registry lookups in hot paths
     private static final ConcurrentHashMap<Holder<Attribute>, String> attributeIdCache = new ConcurrentHashMap<>();
     
+    // Cache for Attribute -> String ID (getAttributeIdDirect, called for every getDescriptionId);
+    // only registered attributes are cached, so one looked up before its registration is not stuck as null
+    private static final ConcurrentHashMap<Attribute, String> directIdCache = new ConcurrentHashMap<>();
+
     // Private constructor to prevent instantiation
     private AttributeUtils() {
         throw new UnsupportedOperationException("Utility class");
@@ -58,6 +65,7 @@ public class AttributeUtils {
     /**
      * Gets the string ID for an EntityAttribute (e.g., "minecraft:generic.attack_damage").
      * This is a helper method for mixins that work with EntityAttribute directly (not RegistryEntry).
+     * Registered attributes are cached.
      * 
      * @param attribute The attribute to get the ID for
      * @return The string ID of the attribute, or null if not registered
@@ -67,9 +75,18 @@ public class AttributeUtils {
             return null;
         }
         
-        // Get ID directly from registry
+        String cached = directIdCache.get(attribute);
+        if (cached != null) {
+            return cached;
+        }
+
         ResourceLocation id = BuiltInRegistries.ATTRIBUTE.getKey(attribute);
-        return id != null ? id.toString() : null;
+        if (id == null) {
+            return null;
+        }
+        String result = id.toString();
+        directIdCache.put(attribute, result);
+        return result;
     }
     
     /**
@@ -84,13 +101,15 @@ public class AttributeUtils {
             return null;
         }
         
+        // tryParse returns null instead of throwing, so an invalid id is parsed once and remembered
+        ResourceLocation location = identifierCache
+            .computeIfAbsent(attributeId, id -> Optional.ofNullable(ResourceLocation.tryParse(id)))
+            .orElse(null);
+        if (location == null) {
+            return null;
+        }
+
         try {
-            // Use the cached id to avoid repeated object creation
-            //? if >=1.21 {
-            ResourceLocation location = identifierCache.computeIfAbsent(attributeId, ResourceLocation::parse);
-            //?} else {
-            /*ResourceLocation location = identifierCache.computeIfAbsent(attributeId, ResourceLocation::new);
-            *///?}
             //? if >=1.21.2 {
             /*return BuiltInRegistries.ATTRIBUTE.get(location).orElse(null);
             *///?} else {
@@ -139,28 +158,78 @@ public class AttributeUtils {
     }
     
     /**
+     * The amount of a source modifier converted for its target: an ADD_VALUE amount is divided by the
+     * mapping's conversion equivalence; multiplier amounts are kept as they are.
+     */
+    public static double convertAmount(AttributeModifier.Operation operation, double amount, AttributeMappingEntry mapping) {
+        return operation == AttributeModifier.Operation.ADD_VALUE ? amount / mapping.getConversionEquivalence() : amount;
+    }
+
+    /**
+     * The operation of a source modifier converted for its target: only ADD_VALUE changes, according to the
+     * mapping's operation conversion type.
+     */
+    public static AttributeModifier.Operation convertOperation(AttributeModifier.Operation operation, AttributeMappingEntry mapping) {
+        if (operation != AttributeModifier.Operation.ADD_VALUE) {
+            return operation;
+        }
+        switch (mapping.getOperationConversionType()) {
+            case ADDITION_TO_MULTIPLY_BASE:
+                return AttributeModifier.Operation.ADD_MULTIPLIED_BASE;
+            case ADDITION_TO_MULTIPLY_TOTAL:
+                return AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL;
+            case DEFAULT:
+            default:
+                return operation;
+        }
+    }
+
+    /**
+     * A copy of the modifier with its amount and operation converted for the mapping's target
+     * ({@link #convertAmount}, {@link #convertOperation}); the id (and name) are kept.
+     */
+    public static AttributeModifier convertModifier(AttributeModifier modifier, AttributeMappingEntry mapping) {
+        AttributeModifier.Operation op = modifier.operation();
+        double value = convertAmount(op, modifier.amount(), mapping);
+        op = convertOperation(op, mapping);
+        //? if >=1.21 {
+        return new AttributeModifier(modifier.id(), value, op);
+        //?} else {
+        /*return new AttributeModifier(modifier.id(), modifier.name(), value, op);
+        *///?}
+    }
+
+    /**
      * Clears all caches. Called when config is reloaded.
      * This ensures that any changes to attribute registrations are picked up.
      */
     public static void clearCaches() {
         int idCacheSize = attributeIdCache.size();
         int identifierCacheSize = identifierCache.size();
+        int directIdCacheSize = directIdCache.size();
         
         attributeIdCache.clear();
         identifierCache.clear();
+        directIdCache.clear();
         
-        dev.utherhel.attributification.AttributificationLogger.info(
-            "Cleared AttributeUtils caches (attributeId: " + idCacheSize + 
-            " entries, identifier: " + identifierCacheSize + " entries)"
-        );
+        if (dev.utherhel.attributification.AttributificationLogger.isInfoEnabled()) {
+            dev.utherhel.attributification.AttributificationLogger.info(
+                "Cleared AttributeUtils caches (attributeId: " + idCacheSize +
+                " entries, identifier: " + identifierCacheSize + " entries, direct id: " +
+                directIdCacheSize + " entries)"
+            );
+        }
     }
 }
 //?} else {
-/*import java.util.List;
+/*import dev.utherhel.attributification.config.AttributeMappingEntry;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 
 /^*
  * Utility class for common attribute operations used across mixins.
@@ -171,8 +240,8 @@ import net.minecraft.world.entity.ai.attributes.Attribute;
  ^/
 public class AttributeUtils {
     
-    // Cache for parsed attribute ids to avoid repeated creation
-    private static final ConcurrentHashMap<String, ResourceLocation> identifierCache = new ConcurrentHashMap<>();
+    // Cache for parsed attribute ids; Optional.empty() remembers an id that is not a valid resource location
+    private static final ConcurrentHashMap<String, Optional<ResourceLocation>> identifierCache = new ConcurrentHashMap<>();
     
     // Shared cache for EntityAttribute -> String ID mapping (used by all mixins)
     // This avoids repeated registry lookups in hot paths
@@ -216,9 +285,15 @@ public class AttributeUtils {
             return null;
         }
         
+        // tryParse returns null instead of throwing, so an invalid id is parsed once and remembered
+        ResourceLocation location = identifierCache
+            .computeIfAbsent(attributeId, id -> Optional.ofNullable(ResourceLocation.tryParse(id)))
+            .orElse(null);
+        if (location == null) {
+            return null;
+        }
+
         try {
-            // Use the cached id to avoid repeated object creation
-            ResourceLocation location = identifierCache.computeIfAbsent(attributeId, ResourceLocation::new);
             return BuiltInRegistries.ATTRIBUTE.get(location);
         } catch (Exception e) {
             return null;
@@ -253,6 +328,53 @@ public class AttributeUtils {
     }
     
     /^*
+     * The amount of a source modifier converted for its target: an ADDITION amount is divided by the
+     * mapping's conversion equivalence; multiplier amounts are kept as they are.
+     ^/
+    public static double convertAmount(AttributeModifier.Operation operation, double amount, AttributeMappingEntry mapping) {
+        return operation == AttributeModifier.Operation.ADDITION ? amount / mapping.getConversionEquivalence() : amount;
+    }
+
+    /^*
+     * The operation of a source modifier converted for its target: only ADDITION changes, according to the
+     * mapping's operation conversion type.
+     ^/
+    public static AttributeModifier.Operation convertOperation(AttributeModifier.Operation operation, AttributeMappingEntry mapping) {
+        if (operation != AttributeModifier.Operation.ADDITION) {
+            return operation;
+        }
+        switch (mapping.getOperationConversionType()) {
+            case ADDITION_TO_MULTIPLY_BASE:
+                return AttributeModifier.Operation.MULTIPLY_BASE;
+            case ADDITION_TO_MULTIPLY_TOTAL:
+                return AttributeModifier.Operation.MULTIPLY_TOTAL;
+            case DEFAULT:
+            default:
+                return operation;
+        }
+    }
+
+    /^*
+     * A copy of the modifier with its amount and operation converted for the mapping's target
+     * ({@link #convertAmount}, {@link #convertOperation}); the UUID and name are kept.
+     ^/
+    public static AttributeModifier convertModifier(AttributeModifier modifier, AttributeMappingEntry mapping) {
+        AttributeModifier.Operation op = modifier.getOperation();
+        double value = convertAmount(op, modifier.getAmount(), mapping);
+        op = convertOperation(op, mapping);
+        return new AttributeModifier(
+            modifier.getId(),
+            //? if >=1.20.3 {
+            modifier.save().getString("Name"),
+            //?} else {
+            /^modifier.getName(),
+            ^///?}
+            value,
+            op
+        );
+    }
+
+    /^*
      * Clears all caches. Called when config is reloaded.
      * This ensures that any changes to attribute registrations are picked up.
      ^/
@@ -263,10 +385,12 @@ public class AttributeUtils {
         attributeIdCache.clear();
         identifierCache.clear();
         
-        dev.utherhel.attributification.AttributificationLogger.info(
-            "Cleared AttributeUtils caches (attributeId: " + idCacheSize + 
-            " entries, identifier: " + identifierCacheSize + " entries)"
-        );
+        if (dev.utherhel.attributification.AttributificationLogger.isInfoEnabled()) {
+            dev.utherhel.attributification.AttributificationLogger.info(
+                "Cleared AttributeUtils caches (attributeId: " + idCacheSize +
+                " entries, identifier: " + identifierCacheSize + " entries)"
+            );
+        }
     }
 }
 *///?}
