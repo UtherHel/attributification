@@ -5,12 +5,17 @@ mod.group = "dev.utherhel.attributification"
 mod.version = "2.1.0"
 
 publish.status = "stable"
-publish.dry_run = false
+# On here, so a plain publishMods only shows what it would upload. A real upload:
+#   gradlew publishMods -Ppublish.real=true   (with MODRINTH_TOKEN / CURSEFORGE_TOKEN in the environment)
+# Without a token of an enabled service the run stays a dry run anyway.
+publish.dry_run = true
 publish.modrinth = true
 publish.modrinth_id = "Kh7Ccq3T"
 publish.curseforge = true
 publish.curseforge_id = "1465383"
-# GitHub releases need GITHUB_TOKEN; with it missing and this on, publishMods silently turns into a dry run
+# On: publishMods also creates the GitHub release v<mod.version> (root project) and attaches the jars. It needs
+# GITHUB_TOKEN; with this on and the token missing, the whole publishMods silently turns into a dry run.
+# Off: no GitHub release at all, even when GITHUB_TOKEN is set.
 publish.github = false
 
 deps.fabric_loader = "0.20.1"
@@ -19,6 +24,9 @@ deps.mixin = "0.8.5"
 
 # FML (javafml) range in neoforge.mods.toml; NeoForge 20.4 / 20.6 ship FML 2 / 3
 mod.fml_compat = "[4,)"
+
+# supported_formats of pack.mcmeta (1.20.2 - 1.21.8) for a jar that spans data pack formats; "" = pack_format only
+mod.pack_supported = ""
 
 # mod.mc_compat and mod.loader_compat go into fabric.mod.json / mods.toml / neoforge.mods.toml
 
@@ -92,6 +100,8 @@ deps.neo_loader = "21.10.64"
 mod.pack_format = 81
 
 [fabric."1.21.8"]
+# 1.21.6 reads data pack format 80, 1.21.7 - 1.21.8 read 81
+mod.pack_supported = "[80, 81]"
 mod.mc_releases = ["1.21.6", "1.21.7", "1.21.8"]
 mod.mc_compat = ">=1.21.6 <=1.21.8"
 mod.loader_compat = ">=0.15"

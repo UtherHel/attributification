@@ -2,6 +2,12 @@ package dev.utherhel.attributification.selftest;
 
 import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributeUnifier;
+import dev.utherhel.attributification.attribute.CompiledMapping;
+import dev.utherhel.attributification.attribute.MappingCompiler;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -22,9 +28,16 @@ import net.minecraft.world.item.Items;
  * knockback_resistance -> max_health       onlyVisualChange
  * attack_damage        <-> attack_speed    a cycle: both dropped
  * </pre>
+ *
+ * The scenes after "reload" check regressions on a zombie of their own (each scene summons a fresh one) and the
+ * mapping compiler on made-up IDs; they assert the correct behaviour, so they fail while the bug is still there:
+ * "diamond" (a diamond of mappings is not a cycle), "persistence" (H1: loading saved attributes must not overwrite
+ * the target's base), "update_modifier" (H4: addOrUpdateTransientModifier on a source is converted) and
+ * "source_base" (H3: setBaseValue through getAttribute(source) reads back as the source's base).
  */
 final class Scenarios {
     private static final String ZOMBIE = "mt_attr_zombie";
+    private static final String ZOMBIE_R = "mt_attr_zombie_r";
 
     private Scenarios() {
     }
@@ -111,6 +124,73 @@ final class Scenarios {
                 })
                 .run(srv -> Probe.cmd(srv, "kill @e[type=!minecraft:player]"));
         }
+        if (s.scene("diamond")) {
+            // a -> b (or c), b -> d, c -> d, d -> e: two paths meet in d, but nothing loops, so every mapping stays.
+            // Every input order is tried: a walk that keeps the nodes of a finished branch on its path sees a "cycle".
+            s.check("diamond_kept", srv -> {
+                List<CompiledMapping> raw = List.of(
+                    scaled("mt_diamond:a", "mt_diamond:b", "mt_diamond:c"),
+                    scaled("mt_diamond:b", "mt_diamond:d"),
+                    scaled("mt_diamond:c", "mt_diamond:d"),
+                    scaled("mt_diamond:d", "mt_diamond:e"));
+                List<String> known = List.of("mt_diamond:a", "mt_diamond:b", "mt_diamond:c", "mt_diamond:d", "mt_diamond:e");
+                for (List<CompiledMapping> order : permutations(raw)) {
+                    List<String> log = new ArrayList<>();
+                    Set<String> kept = new HashSet<>();
+                    for (CompiledMapping m : MappingCompiler.compile(order, known, log::add)) kept.add(m.primarySource());
+                    for (CompiledMapping m : raw) {
+                        if (!kept.contains(m.primarySource())) {
+                            List<String> sources = new ArrayList<>();
+                            for (CompiledMapping o : order) sources.add(o.primarySource());
+                            return "input order " + sources + ": " + m.primarySource() + " was dropped (kept " + kept
+                                + "); compiler log: " + log;
+                        }
+                    }
+                }
+                return null;
+            });
+        }
+        if (s.scene("persistence")) {
+            // H1: a saved entity may hold the source attribute (saved before the mapping existed, or by another mod);
+            // loading it must not write the source's saved base into the target
+            fresh(s)
+                .run(srv -> Probe.cmd(srv, "data merge entity @e[tag=" + ZOMBIE_R + ",limit=1] {Air:299s}"))
+                .waitTicks(1)
+                .check("save_load_keeps_target_base", srv -> targetBase(srv, "after a save/load round trip"))
+                .run(srv -> Probe.cmd(srv, "data merge entity @e[tag=" + ZOMBIE_R + ",limit=1] {"
+                    + TestCompat.attributesNbt(TestCompat.id(TestCompat.attr(Attributes.ATTACK_KNOCKBACK)), 3) + "}"))
+                .waitTicks(1)
+                .check("saved_source_keeps_target_base", srv -> targetBase(srv, "after loading a saved attack_knockback base 3"))
+                .check("saved_source_reads_from_target", srv ->
+                    near("attack_knockback = (follow_range 30 - 10) x 0.5 after the load", regression(srv).getAttributeValue(Attributes.ATTACK_KNOCKBACK), 10));
+        }
+        if (s.scene("update_modifier")) {
+            // H4: addOrUpdateTransientModifier on the source must convert like addTransientModifier (+8 / 4 = +2),
+            // and a second call with the same id replaces the modifier instead of adding to it (+12 / 4 = +3)
+            fresh(s)
+                .check("add_or_update_converted", srv -> {
+                    TestCompat.addOrUpdateTransient(regression(srv).getAttribute(Attributes.ATTACK_KNOCKBACK), TestCompat.modifier("kb_update", 8, false));
+                    return near("follow_range after addOrUpdate +8 attack_knockback (/4)", regression(srv).getAttributeValue(Attributes.FOLLOW_RANGE), 32);
+                })
+                .check("add_or_update_replaces", srv -> {
+                    TestCompat.addOrUpdateTransient(regression(srv).getAttribute(Attributes.ATTACK_KNOCKBACK), TestCompat.modifier("kb_update", 12, false));
+                    return near("follow_range after addOrUpdate +12 with the same id", regression(srv).getAttributeValue(Attributes.FOLLOW_RANGE), 33);
+                });
+        }
+        if (s.scene("source_base")) {
+            // H3: getAttribute(source).setBaseValue(14) must leave the source reading a base of 14: the target's base
+            // becomes 14 / 0.5 + 10 = 38, not 14
+            fresh(s)
+                .run(srv -> regression(srv).getAttribute(Attributes.ATTACK_KNOCKBACK).setBaseValue(14))
+                .check("source_base_round_trip", srv -> {
+                    LivingEntity z = regression(srv);
+                    String r = near("attack_knockback base after setBaseValue(14) on it", z.getAttributeBaseValue(Attributes.ATTACK_KNOCKBACK), 14);
+                    return r == null ? null : r + " (follow_range base " + z.getAttributeBaseValue(Attributes.FOLLOW_RANGE) + ", expected 38)";
+                })
+                .check("source_value_round_trip", srv ->
+                    near("attack_knockback value after setBaseValue(14) on it", regression(srv).getAttributeValue(Attributes.ATTACK_KNOCKBACK), 14))
+                .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_R + "]"));
+        }
     }
 
     static void player(Script<MinecraftServer> s) {
@@ -127,6 +207,50 @@ final class Scenarios {
     // ---------------------------------------------------------------- helpers
     static LivingEntity zombie(MinecraftServer srv) {
         return Probe.living(srv, ZOMBIE);
+    }
+
+    static LivingEntity regression(MinecraftServer srv) {
+        return Probe.living(srv, ZOMBIE_R);
+    }
+
+    /** A fresh regression zombie: follow_range base 30 (attack_knockback reads 10), armor_toughness base 7. */
+    static Script<MinecraftServer> fresh(Script<MinecraftServer> s) {
+        return s.run(srv -> {
+            Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_R + "]",
+                "summon minecraft:zombie 2 -60 4 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:[\"" + ZOMBIE_R + "\"]}");
+            LivingEntity z = regression(srv);
+            z.getAttribute(Attributes.FOLLOW_RANGE).setBaseValue(30);
+            z.getAttribute(Attributes.ARMOR_TOUGHNESS).setBaseValue(7);
+        });
+    }
+
+    /** null while the regression zombie's target bases are the ones {@link #fresh} set. */
+    static String targetBase(MinecraftServer srv, String when) {
+        LivingEntity z = regression(srv);
+        String r = near("follow_range base " + when, z.getAttributeBaseValue(Attributes.FOLLOW_RANGE), 30);
+        return r != null ? r : near("armor_toughness base " + when, z.getAttributeBaseValue(Attributes.ARMOR_TOUGHNESS), 7);
+    }
+
+    /** A bidirectional mapping with equivalence 2 (not a pure alias, so chains are not flattened into it). */
+    static CompiledMapping scaled(String source, String... targets) {
+        return new CompiledMapping(List.of(source), List.of(targets), List.of(), 2.0, 0.0, "bidirectional", 0.0, "DEFAULT");
+    }
+
+    static <T> List<List<T>> permutations(List<T> items) {
+        List<List<T>> out = new ArrayList<>();
+        if (items.size() <= 1) {
+            out.add(new ArrayList<>(items));
+            return out;
+        }
+        for (int i = 0; i < items.size(); i++) {
+            List<T> rest = new ArrayList<>(items);
+            T head = rest.remove(i);
+            for (List<T> tail : permutations(rest)) {
+                tail.add(0, head);
+                out.add(tail);
+            }
+        }
+        return out;
     }
 
     static String near(String what, double actual, double expected) {
