@@ -1,8 +1,8 @@
 ### 2.1.0
 #### Upgrade notes
 - Update the mod on the server and on every client at the same time. A client with a different version of the mod gets no mappings from the server (its tooltips and HUD show unconverted values) and cannot open the editor; on Forge 1.20.1 it cannot join
-- Fabric: Fabric Loader 0.16 or newer is required (0.16.10 for Minecraft 1.20 - 1.20.1, 0.16.5 for 1.21 - 1.21.1, 0.17 for 26.x)
-- NeoForge 1.21.1: NeoForge 21.1.215 or newer is required
+- Fabric: minimum Fabric Loader by Minecraft version: 1.20 - 1.20.1 → 0.16.10, 1.20.2 - 1.20.6 → 0.16.0, 1.21 - 1.21.1 → 0.16.5, 1.21.2 - 1.21.3 → 0.16.8, 1.21.4 → 0.16.9, 1.21.5 → 0.16.10, 1.21.6 - 1.21.8 → 0.16.13, 1.21.9 - 1.21.10 → 0.17.0, 1.21.11 → 0.17.3, 26.1 - 26.2 → 0.18.4, 26.3 → 0.19.3
+- NeoForge: minimum NeoForge by Minecraft version (older builds and betas do not load the mod): 1.20.4 → 20.4.167, 1.20.6 → 20.6.115, 1.21.1 → 21.1.215, 1.21.3 → 21.3.56, 1.21.4 → 21.4.121, 1.21.5 → 21.5.74, 1.21.8 → 21.8.9, 1.21.10 → 21.10.63, 1.21.11 → 21.11.42, 26.1.2 → 26.1.2.71, 26.2 → 26.2.0.57, 26.3 → 26.3.0.76
 - Fzzy Config and Architectury API are no longer needed and can be removed
 - Mappings from the 2.0.x config file are no longer loaded: open `/attributification gui` in each world and convert them into the world's data pack
 - After the first start, check the log for skipped mappings: a mapping with an error, a loop or equivalence 0 is now skipped with a warning
@@ -15,7 +15,7 @@
 - Converter for 2.0.x mappings: the editor finds the mappings in the old config file and writes them into the world's data pack when you ask. An entry with an invalid number is skipped with a warning; equivalence 0 is replaced with 1 where the mapping's mode does not use it
 - The log level is set in `config/attributification.json` (Fabric) or `config/attributification-common.toml` (Forge, NeoForge), and a data pack can override it in `data/<namespace>/attributification/config.json` (the pack higher in the list wins). The default is now WARNINGS instead of ERRORS
 - Clients use the server's mappings: the server sends them when a player joins and after every reload, so the HUD, the inventory and tooltips show the same values as the server
-- New Minecraft versions: Fabric 1.20 - 1.21.11 and 26.1 - 26.3; NeoForge 1.20.3 - 1.20.6, 1.21.2 - 1.21.5, 1.21.7 - 1.21.11 and 26.1 - 26.3 (2.0.x: Fabric and Forge 1.20.1, Fabric and NeoForge 1.21.1)
+- New Minecraft versions: Fabric 1.20 - 1.21.11 and 26.1 - 26.3; NeoForge 1.20.4, 1.20.6, 1.21.3 - 1.21.5, 1.21.8, 1.21.10, 1.21.11, 26.1.2, 26.2 and 26.3 (2.0.x: Fabric and Forge 1.20.1, Fabric and NeoForge 1.21.1). NeoForge has no release build for 1.20.3, 1.20.5, 1.21.2, 1.21.7, 1.21.9, 26.1 and 26.1.1, so the mod does not support NeoForge there
 - Built-in mappings also work with the 1.21 mod IDs of Apothic Attributes, Eidolon Repraised and More RPG Library
 - Russian translation of the editor and its messages
 
