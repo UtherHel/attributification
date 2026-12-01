@@ -26,7 +26,6 @@ import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
-import org.lwjgl.glfw.GLFW;
 
 /**
  * Searchable picker for a registered attribute ID.
@@ -40,6 +39,10 @@ import org.lwjgl.glfw.GLFW;
 @Environment(EnvType.CLIENT)
 //?}
 class AttributeSearchScreen extends CompatScreen {
+
+    // GLFW key codes; 26.3 no longer puts LWJGL GLFW on the compile classpath
+    private static final int KEY_ENTER = 257;
+    private static final int KEY_KP_ENTER = 335;
 
     private final Screen parent;
     private final Consumer<String> onSelect;
@@ -186,7 +189,7 @@ class AttributeSearchScreen extends CompatScreen {
     @Override
     protected boolean onKeyPressed(int keyCode, int scanCode, int modifiers) {
         // Enter confirms the highlighted result.
-        if ((keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) && results.getSelected() != null) {
+        if ((keyCode == KEY_ENTER || keyCode == KEY_KP_ENTER) && results.getSelected() != null) {
             confirmSelection();
             return true;
         }
