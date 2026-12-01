@@ -1,8 +1,8 @@
 package dev.utherhel.attributification.config;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -11,6 +11,7 @@ import java.util.Objects;
  * <p>
  * Supports multiple source patterns (with {@code *} wildcards), multiple target
  * attributes (comma-separated fallback), and exclusion patterns.
+ * Built from a compiled datapack mapping, see {@code CompiledMapping#toEntry()}.
  */
 public class AttributeMappingEntry {
 
@@ -31,7 +32,14 @@ public class AttributeMappingEntry {
     private final List<String> exclude;
 
     /**
-     * Full constructor with sources and exclude lists.
+     * Creates an entry.
+     *
+     * @param sourceAttribute     the primary source attribute id
+     * @param targetAttribute     target attribute ids, comma-separated in fallback order
+     * @param operationConversion an {@link OperationConversionType} name (case and surrounding spaces
+     *                            are ignored); {@code null} or an unknown name means {@code DEFAULT}
+     * @param sources             all source patterns ({@code null} = none)
+     * @param exclude             exclusion patterns ({@code null} = none)
      */
     public AttributeMappingEntry(
         String sourceAttribute,
@@ -54,55 +62,27 @@ public class AttributeMappingEntry {
         this.onlyVisualChange = onlyVisualChange;
         this.fullReplacement = fullReplacement;
         this.subtractValue = subtractValue;
-        this.operationConversion =
-            operationConversion != null ? operationConversion : "DEFAULT";
 
         // Parse target attributes eagerly
         this.targetAttributes = parseTargetAttributes(targetAttribute);
 
-        // Parse operation conversion type eagerly
-        OperationConversionType parsedType;
-        try {
-            parsedType = OperationConversionType.valueOf(
-                this.operationConversion
-            );
-        } catch (IllegalArgumentException e) {
-            parsedType = OperationConversionType.DEFAULT;
+        // Parse operation conversion type eagerly; the stored name always matches the type
+        OperationConversionType parsedType = OperationConversionType.DEFAULT;
+        if (operationConversion != null) {
+            try {
+                parsedType = OperationConversionType.valueOf(
+                    operationConversion.trim().toUpperCase(Locale.ROOT)
+                );
+            } catch (IllegalArgumentException e) {
+                parsedType = OperationConversionType.DEFAULT;
+            }
         }
         this.operationConversionType = parsedType;
+        this.operationConversion = parsedType.name();
 
         // Store sources / exclude
         this.sources = sources != null ? List.copyOf(sources) : List.of();
         this.exclude = exclude != null ? List.copyOf(exclude) : List.of();
-    }
-
-    /**
-     * Full constructor (backward compat — uses sourceAttribute as single source).
-     */
-    public AttributeMappingEntry(
-        String sourceAttribute,
-        String targetAttribute,
-        double equivalence,
-        double conversionEquivalence,
-        boolean unidirectional,
-        boolean onlyVisualChange,
-        boolean fullReplacement,
-        double subtractValue,
-        String operationConversion
-    ) {
-        this(
-            sourceAttribute,
-            targetAttribute,
-            equivalence,
-            conversionEquivalence,
-            unidirectional,
-            onlyVisualChange,
-            fullReplacement,
-            subtractValue,
-            operationConversion,
-            List.of(sourceAttribute),
-            List.of()
-        );
     }
 
     /**

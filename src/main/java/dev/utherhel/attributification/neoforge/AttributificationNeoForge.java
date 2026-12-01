@@ -52,7 +52,10 @@ public final class AttributificationNeoForge {
             if (server == null) return;
             server.execute(() -> {
                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                    PacketDistributor.sendToPlayer(player, payload);
+                    // the channel is optional: a client without the mod gets nothing
+                    if (player.connection.hasChannel(payload)) {
+                        PacketDistributor.sendToPlayer(player, payload);
+                    }
                 }
             });
         };
@@ -71,7 +74,10 @@ public final class AttributificationNeoForge {
         // a player joined: the server's mappings (a reload reaches everyone through MappingSync.broadcaster)
         ServerPlayer joined = event.getPlayer();
         if (joined != null) {
-            PacketDistributor.sendToPlayer(joined, MappingSync.payload());
+            var payload = MappingSync.payload();
+            if (joined.connection.hasChannel(payload)) {
+                PacketDistributor.sendToPlayer(joined, payload);
+            }
         }
     }
 

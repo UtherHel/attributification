@@ -31,6 +31,7 @@ public final class AttributificationFabric implements ModInitializer {
 
         // Register datapack reload listener for attribute mappings
         // This reads data/<namespace>/attributification/mappings/*.json
+        // and re-reads config/attributification.json, so /reload applies a changed log level
         ResourceManagerHelper.get(
             PackType.SERVER_DATA
         ).registerReloadListener(
@@ -50,6 +51,7 @@ public final class AttributificationFabric implements ModInitializer {
 
                 @Override
                 public void onResourceManagerReload(ResourceManager manager) {
+                    fabricConfig.load();
                     MappingLoader.load(manager);
                     //? if >=1.20.5 {
                     // Capture ResourceManager for GUI file operations

@@ -1,22 +1,26 @@
 package dev.utherhel.attributification.config;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.utherhel.attributification.AttributificationLogger;
+import java.io.InputStreamReader;
 import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 
 /**
- * Loads optional base config from datapack resources at path
- * 'data/attributification/config.json' across all namespaces.
+ * Loads optional base config from datapack resources at
+ * {@code data/<namespace>/attributification/config.json}, in any namespace.
  * <p>
  * This provides a data-driven way to override platform config settings
  * on a per-world/server basis. Currently supports:
@@ -24,13 +28,13 @@ import net.minecraft.server.packs.resources.ResourceManager;
  *   <li>{@code logLevel} - override the debug log level</li>
  * </ul>
  * <p>
- * If multiple datapacks define a config, the first one found is used
- * (ordered by datapack priority).
+ * If several datapacks define a config, the one from the datapack with the highest priority
+ * (the last one in the enabled datapack list) is used; a file that cannot be read falls back to
+ * the next one. Within one datapack, namespaces are tried in alphabetical order.
  */
 public final class DatapackConfigLoader {
 
-    private static final Gson GSON = new GsonBuilder().create();
-    private static final String CONFIG_PATH = "attributification/config.json";
+    private static final String FILE_PATH = "attributification/config.json";
 
     // Loaded override values (null = no override)
     private static volatile LogLevel logLevelOverride = null;
@@ -47,62 +51,95 @@ public final class DatapackConfigLoader {
         // Reset overrides
         logLevelOverride = null;
 
-        // Find all config.json files in datapacks
-        Map<ResourceLocation, Resource> resources = resourceManager.listResources(
-            "attributification",
-            id -> id.getPath().equals("attributification/config.json")
-        );
-
-        if (resources.isEmpty()) {
+        List<Candidate> candidates = findConfigs(resourceManager);
+        if (candidates.isEmpty()) {
             AttributificationLogger.info(
                 "No datapack config found, using platform config"
             );
             return;
         }
 
-        // Use the first config found (highest priority datapack wins)
-        for (Map.Entry<ResourceLocation, Resource> entry : resources.entrySet()) {
-            ResourceLocation id = entry.getKey();
-            try (
-                Reader reader = new java.io.InputStreamReader(
-                    entry.getValue().open(),
-                    java.nio.charset.StandardCharsets.UTF_8
-                )
-            ) {
-                JsonObject root = JsonParser.parseReader(
-                    reader
-                ).getAsJsonObject();
-
-                if (root.has("logLevel")) {
-                    String levelStr = root.get("logLevel").getAsString();
-                    try {
-                        LogLevel parsed = LogLevel.valueOf(
-                            levelStr.toUpperCase()
-                        );
-                        logLevelOverride = parsed;
-                        AttributificationLogger.info(
-                            "Loaded logLevel '" +
-                                parsed +
-                                "' from datapack config: " +
-                                id
-                        );
-                    } catch (IllegalArgumentException e) {
-                        AttributificationLogger.warn(
-                            "Unknown logLevel '" + levelStr + "' in " + id
-                        );
-                    }
-                }
-
-                // Only read the first config file
-                break;
-            } catch (Exception e) {
-                AttributificationLogger.warn(
-                    "Failed to parse datapack config from " +
-                        id +
-                        ": " +
-                        e.getMessage()
-                );
+        for (Candidate candidate : candidates) {
+            if (read(candidate)) {
+                // Only the highest-priority readable config file is used
+                return;
             }
+        }
+    }
+
+    /** Every config.json of every pack, highest pack priority first. */
+    private static List<Candidate> findConfigs(ResourceManager resourceManager) {
+        Map<ResourceLocation, List<Resource>> stacks = resourceManager.listResourceStacks(
+            "attributification",
+            id -> id.getPath().equals(FILE_PATH)
+        );
+        if (stacks.isEmpty()) return List.of();
+
+        // Pack order: listPacks() goes from the lowest to the highest priority
+        Map<String, Integer> packOrder = new HashMap<>();
+        List<PackResources> packs = resourceManager.listPacks().toList();
+        for (int i = 0; i < packs.size(); i++) {
+            packOrder.put(packs.get(i).packId(), i);
+        }
+
+        List<Candidate> candidates = new ArrayList<>();
+        List<ResourceLocation> ids = new ArrayList<>(stacks.keySet());
+        ids.sort(ResourceLocation::compareTo);
+        for (ResourceLocation id : ids) {
+            List<Resource> stack = stacks.get(id);
+            // A stack is ordered from the lowest to the highest priority as well
+            for (int i = 0; i < stack.size(); i++) {
+                Resource resource = stack.get(i);
+                int priority = packOrder.getOrDefault(resource.sourcePackId(), i);
+                candidates.add(new Candidate(id, resource, priority));
+            }
+        }
+        // stable sort: equal priorities keep the alphabetical namespace order
+        candidates.sort(Comparator.comparingInt(Candidate::priority).reversed());
+        return candidates;
+    }
+
+    /** Reads one config file; false if it could not be read, so the next one is tried. */
+    private static boolean read(Candidate candidate) {
+        String where = candidate.id() + " (datapack " + candidate.resource().sourcePackId() + ")";
+        try (
+            Reader reader = new InputStreamReader(
+                candidate.resource().open(),
+                StandardCharsets.UTF_8
+            )
+        ) {
+            JsonElement parsed = JsonParser.parseReader(reader);
+            if (parsed == null || !parsed.isJsonObject()) {
+                AttributificationLogger.warn(
+                    "Datapack config " + where + " is not a JSON object: skipped"
+                );
+                return false;
+            }
+            JsonObject root = parsed.getAsJsonObject();
+
+            if (root.has("logLevel")) {
+                String levelStr = root.get("logLevel").getAsString();
+                try {
+                    LogLevel level = LogLevel.valueOf(
+                        levelStr.trim().toUpperCase(Locale.ROOT)
+                    );
+                    logLevelOverride = level;
+                    AttributificationLogger.info(
+                        "Loaded logLevel '" + level + "' from datapack config: " + where
+                    );
+                } catch (IllegalArgumentException e) {
+                    AttributificationLogger.warn(
+                        "Unknown logLevel '" + levelStr + "' in " + where +
+                            " (use NONE, ERRORS, WARNINGS or ALL)"
+                    );
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            AttributificationLogger.warn(
+                "Failed to parse datapack config from " + where + ": " + e
+            );
+            return false;
         }
     }
 
@@ -121,14 +158,5 @@ public final class DatapackConfigLoader {
         return logLevelOverride != null;
     }
 
-    /**
-     * Gets the effective log level: datapack override if present, else the
-     * provided default.
-     *
-     * @param defaultLevel the fallback level (typically from platform config)
-     * @return the effective log level
-     */
-    public static LogLevel getEffectiveLogLevel(LogLevel defaultLevel) {
-        return logLevelOverride != null ? logLevelOverride : defaultLevel;
-    }
+    private record Candidate(ResourceLocation id, Resource resource, int priority) {}
 }
