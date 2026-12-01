@@ -4,34 +4,7 @@
 
 **Two mods, one Fire Spell Power.** Spell Power counts fire power in points, Iron's Spells in percent, and gear from each mod raises only its own number. Attributification maps an attribute of one mod onto the matching attribute of another: item bonuses move to the target attribute at the right scale, and the source attribute (the one being replaced) reports the converted value, so tooltips and formulas that read it keep working.
 
-Minecraft 1.20 - 26.3: Fabric 1.20 - 26.3, Forge 1.20.1, NeoForge 1.20.4, 1.20.6, 1.21.1, 1.21.3 - 1.21.5, 1.21.8, 1.21.10, 1.21.11, 26.1.2, 26.2 and 26.3. NeoForge has no release build for 1.20.3, 1.20.5, 1.21.2, 1.21.7, 1.21.9, 26.1 and 26.1.1, so the mod does not support NeoForge there. Fabric also needs Fabric API.
-
-| Loader | Minecraft | Minimum loader version |
-|---|---|---|
-| Fabric Loader | 1.20 - 1.20.1 | 0.16.10 |
-| Fabric Loader | 1.20.2 - 1.20.6 | 0.16.0 |
-| Fabric Loader | 1.21 - 1.21.1 | 0.16.5 |
-| Fabric Loader | 1.21.2 - 1.21.3 | 0.16.8 |
-| Fabric Loader | 1.21.4 | 0.16.9 |
-| Fabric Loader | 1.21.5 | 0.16.10 |
-| Fabric Loader | 1.21.6 - 1.21.8 | 0.16.13 |
-| Fabric Loader | 1.21.9 - 1.21.10 | 0.17.0 |
-| Fabric Loader | 1.21.11 | 0.17.3 |
-| Fabric Loader | 26.1 - 26.2 | 0.18.4 |
-| Fabric Loader | 26.3 | 0.19.3 |
-| Forge | 1.20.1 | 47 |
-| NeoForge | 1.20.4 | 20.4.167 |
-| NeoForge | 1.20.6 | 20.6.115 |
-| NeoForge | 1.21.1 | 21.1.215 |
-| NeoForge | 1.21.3 | 21.3.56 |
-| NeoForge | 1.21.4 | 21.4.121 |
-| NeoForge | 1.21.5 | 21.5.74 |
-| NeoForge | 1.21.8 | 21.8.9 |
-| NeoForge | 1.21.10 | 21.10.63 |
-| NeoForge | 1.21.11 | 21.11.42 |
-| NeoForge | 26.1.2 | 26.1.2.71 |
-| NeoForge | 26.2 | 26.2.0.57 |
-| NeoForge | 26.3 | 26.3.0.76 |
+On Fabric, also install Fabric API.
 
 Install it on the server and on every client (in single player, your game is both). A player without the mod can still join a server, but sees unconverted numbers in tooltips and the inventory and cannot open the editor.
 
