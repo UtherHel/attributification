@@ -21,9 +21,56 @@ public abstract class CompatObjectEntry<E extends CompatObjectEntry<E>> extends 
         GuiGfx gfx, int x, int y, int width, int height, int mouseX, int mouseY, boolean hovered, float delta
     );
 
+    /** One mouse click on a row, in whichever form the version delivers it. */
+    public static final class Click {
+        //? if >=1.21.9 {
+        /*private final MouseButtonEvent event;
+        private final boolean doubleClick;
+
+        private Click(MouseButtonEvent event, boolean doubleClick) {
+            this.event = event;
+            this.doubleClick = doubleClick;
+        }
+
+        public double x() {
+            return event.x();
+        }
+
+        public double y() {
+            return event.y();
+        }
+
+        public int button() {
+            return event.button();
+        }
+        *///?} else {
+        private final double x;
+        private final double y;
+        private final int button;
+
+        private Click(double x, double y, int button) {
+            this.x = x;
+            this.y = y;
+            this.button = button;
+        }
+
+        public double x() {
+            return x;
+        }
+
+        public double y() {
+            return y;
+        }
+
+        public int button() {
+            return button;
+        }
+        //?}
+    }
+
     /** Handles a click on the row; the default keeps the vanilla behaviour. */
-    protected boolean onClick(double mouseX, double mouseY, int button) {
-        return vanillaClick(mouseX, mouseY, button);
+    protected boolean onClick(Click click) {
+        return vanillaClick(click);
     }
 
     //? if >=26.1 {
@@ -47,27 +94,24 @@ public abstract class CompatObjectEntry<E extends CompatObjectEntry<E>> extends 
     //?}
 
     //? if >=1.21.9 {
-    /*private MouseButtonEvent pendingEvent;
-    private boolean pendingDoubleClick;
-
-    @Override
+    /*@Override
     public final boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        pendingEvent = event;
-        pendingDoubleClick = doubleClick;
-        return onClick(event.x(), event.y(), event.button());
+        return onClick(new Click(event, doubleClick));
     }
 
-    protected final boolean vanillaClick(double mouseX, double mouseY, int button) {
-        return super.mouseClicked(pendingEvent, pendingDoubleClick);
+    /^* The vanilla handling of the click passed to {@link #onClick}. ^/
+    protected final boolean vanillaClick(Click click) {
+        return super.mouseClicked(click.event, click.doubleClick);
     }
     *///?} else {
     @Override
     public final boolean mouseClicked(double mouseX, double mouseY, int button) {
-        return onClick(mouseX, mouseY, button);
+        return onClick(new Click(mouseX, mouseY, button));
     }
 
-    protected final boolean vanillaClick(double mouseX, double mouseY, int button) {
-        return super.mouseClicked(mouseX, mouseY, button);
+    /** The vanilla handling of the click passed to {@link #onClick}. */
+    protected final boolean vanillaClick(Click click) {
+        return super.mouseClicked(click.x, click.y, click.button);
     }
     //?}
 }

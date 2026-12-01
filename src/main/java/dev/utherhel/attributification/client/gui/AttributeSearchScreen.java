@@ -4,6 +4,7 @@ package dev.utherhel.attributification.client.gui;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 //? if fabric {
 import net.fabricmc.api.EnvType;
@@ -25,12 +26,15 @@ import net.minecraft.client.gui.layouts.LinearLayout;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * Searchable picker for a registered attribute ID.
  * <p>
  * Always returns to {@code parent} — both on pick and on cancel — instead of
- * clearing the screen stack.
+ * clearing the screen stack.  The list is read from
+ * {@link MappingsScreen#attributes()} and refreshed when it arrives after the
+ * screen opened.
  */
 //? if fabric {
 @Environment(EnvType.CLIENT)
@@ -39,7 +43,8 @@ class AttributeSearchScreen extends CompatScreen {
 
     private final Screen parent;
     private final Consumer<String> onSelect;
-    private final List<String> allAttributes;
+    private final List<String> allAttributes = new ArrayList<>();
+    private int seenAttributesVersion;
 
     private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(
         this,
@@ -53,16 +58,36 @@ class AttributeSearchScreen extends CompatScreen {
 
     AttributeSearchScreen(
         Screen parent,
-        List<String> attributes,
         Consumer<String> onSelect
     ) {
         super(
-            Component.translatable("gui.attributification.mappings.attribute_search")
+            Component.translatable(
+                "gui.attributification.mappings.attribute_search.title"
+            )
         );
         this.parent = parent;
         this.onSelect = onSelect;
-        this.allAttributes = new ArrayList<>(attributes);
-        this.allAttributes.sort(Comparator.naturalOrder());
+        loadAttributes();
+    }
+
+    /** Takes the current attribute list from the shared cache. */
+    private void loadAttributes() {
+        allAttributes.clear();
+        allAttributes.addAll(MappingsScreen.attributes());
+        allAttributes.sort(Comparator.naturalOrder());
+        seenAttributesVersion = MappingsScreen.attributesVersion();
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        // A list that arrives while the picker is open shows up right away.
+        if (MappingsScreen.attributesVersion() != seenAttributesVersion) {
+            loadAttributes();
+            if (results != null && searchField != null) {
+                results.filter(searchField.getValue());
+            }
+        }
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
@@ -161,7 +186,7 @@ class AttributeSearchScreen extends CompatScreen {
     @Override
     protected boolean onKeyPressed(int keyCode, int scanCode, int modifiers) {
         // Enter confirms the highlighted result.
-        if ((keyCode == 257 || keyCode == 335) && results.getSelected() != null) {
+        if ((keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) && results.getSelected() != null) {
             confirmSelection();
             return true;
         }
@@ -219,12 +244,12 @@ class AttributeSearchScreen extends CompatScreen {
             clearEntries();
             setSelected(null);
 
-            String needle = query == null ? "" : query.trim().toLowerCase();
+            String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
             List<String> prefix = new ArrayList<>();
             List<String> contains = new ArrayList<>();
 
             for (String id : allAttributes) {
-                String lower = id.toLowerCase();
+                String lower = id.toLowerCase(Locale.ROOT);
                 if (needle.isEmpty() || lower.startsWith(needle)) {
                     prefix.add(id);
                 } else if (lower.contains(needle)) {
@@ -288,7 +313,7 @@ class AttributeSearchScreen extends CompatScreen {
         }
 
         @Override
-        protected boolean onClick(double mouseX, double mouseY, int button) {
+        protected boolean onClick(Click click) {
             results.setSelected(this);
             long now = Util.getMillis();
             if (now - lastClickTime < 250L) {
@@ -303,6 +328,7 @@ class AttributeSearchScreen extends CompatScreen {
 /*import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
@@ -314,12 +340,15 @@ import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 /^*
  * Searchable picker for a registered attribute ID.
  * <p>
  * Always returns to {@code parent} — both on pick and on cancel — instead of
- * clearing the screen stack.
+ * clearing the screen stack.  The list is read from
+ * {@link MappingsScreen#attributes()} and refreshed when it arrives after the
+ * screen opened.
  ^/
 class AttributeSearchScreen extends Screen {
 
@@ -328,7 +357,8 @@ class AttributeSearchScreen extends Screen {
 
     private final Screen parent;
     private final Consumer<String> onSelect;
-    private final List<String> allAttributes;
+    private final List<String> allAttributes = new ArrayList<>();
+    private int seenAttributesVersion;
 
     private EditBox searchField;
     private ResultList results;
@@ -337,16 +367,36 @@ class AttributeSearchScreen extends Screen {
 
     AttributeSearchScreen(
         Screen parent,
-        List<String> attributes,
         Consumer<String> onSelect
     ) {
         super(
-            Component.translatable("gui.attributification.mappings.attribute_search")
+            Component.translatable(
+                "gui.attributification.mappings.attribute_search.title"
+            )
         );
         this.parent = parent;
         this.onSelect = onSelect;
-        this.allAttributes = new ArrayList<>(attributes);
-        this.allAttributes.sort(Comparator.naturalOrder());
+        loadAttributes();
+    }
+
+    /^* Takes the current attribute list from the shared cache. ^/
+    private void loadAttributes() {
+        allAttributes.clear();
+        allAttributes.addAll(MappingsScreen.attributes());
+        allAttributes.sort(Comparator.naturalOrder());
+        seenAttributesVersion = MappingsScreen.attributesVersion();
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        // A list that arrives while the picker is open shows up right away.
+        if (MappingsScreen.attributesVersion() != seenAttributesVersion) {
+            loadAttributes();
+            if (results != null && searchField != null) {
+                results.filter(searchField.getValue());
+            }
+        }
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
@@ -446,7 +496,7 @@ class AttributeSearchScreen extends Screen {
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         // Enter confirms the highlighted result.
-        if ((keyCode == 257 || keyCode == 335) && results.getSelected() != null) {
+        if ((keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) && results.getSelected() != null) {
             confirmSelection();
             return true;
         }
@@ -525,12 +575,12 @@ class AttributeSearchScreen extends Screen {
             clearEntries();
             setSelected(null);
 
-            String needle = query == null ? "" : query.trim().toLowerCase();
+            String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
             List<String> prefix = new ArrayList<>();
             List<String> contains = new ArrayList<>();
 
             for (String id : allAttributes) {
-                String lower = id.toLowerCase();
+                String lower = id.toLowerCase(Locale.ROOT);
                 if (needle.isEmpty() || lower.startsWith(needle)) {
                     prefix.add(id);
                 } else if (lower.contains(needle)) {
