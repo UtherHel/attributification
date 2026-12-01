@@ -31,6 +31,14 @@ public final class AttributificationLogger {
         }
     }
 
+    /**
+     * True when {@link #info} messages are written (log level ALL). Cheap: check it before building a message
+     * by concatenation in code that runs every tick or every frame.
+     */
+    public static boolean isInfoEnabled() {
+        return getLogLevel().shouldLogInfo();
+    }
+
     public static void info(String message) {
         if (getLogLevel().shouldLogInfo()) {
             LOGGER.info(message);
@@ -65,6 +73,12 @@ public final class AttributificationLogger {
         if (getLogLevel().shouldLogError()) {
             LOGGER.info(message);
         }
+    }
+
+    /** The message of an exception for the log, or its class name when it has no message. */
+    public static String reason(Throwable e) {
+        String message = e.getMessage();
+        return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
     public static void resetWarnOnce() {

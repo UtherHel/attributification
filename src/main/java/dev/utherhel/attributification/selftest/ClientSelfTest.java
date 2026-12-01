@@ -71,7 +71,7 @@ public final class ClientSelfTest {
                 } break;
                 case TITLE: {
                     if (script.tick(mc)) finish(mc);
-                    else if (ticks > SelfTest.LIMIT) fail(mc, "limit", "the title scenes did not finish within " + SelfTest.LIMIT / 20 + " s");
+                    else if (stateTicks > SelfTest.LIMIT) fail(mc, "limit", "the title scenes did not finish within " + SelfTest.LIMIT / 20 + " s");
                 } break;
                 case JOIN: {
                     if (mc.player == null || mc.level == null || !ClientCompat.inWorld(mc)) {
@@ -109,7 +109,7 @@ public final class ClientSelfTest {
                         } else {
                             finish(mc);
                         }
-                    } else if (ticks > SelfTest.LIMIT) {
+                    } else if (stateTicks > SelfTest.LIMIT) {
                         fail(mc, "limit", "the client scenes did not finish within " + SelfTest.LIMIT / 20 + " s");
                     }
                 } break;

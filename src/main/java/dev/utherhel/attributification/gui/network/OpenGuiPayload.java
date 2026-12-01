@@ -20,9 +20,9 @@ public record OpenGuiPayload() implements CustomPacketPayload {
     //? if >=1.20.5 {
     public static final Type<OpenGuiPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "open_gui")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("open_gui"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "open_gui")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("open_gui"))
         *///?}
     );
 
@@ -34,7 +34,7 @@ public record OpenGuiPayload() implements CustomPacketPayload {
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "open_gui");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("open_gui"));
     *///?}
 
     public static OpenGuiPayload decode(FriendlyByteBuf buf) {

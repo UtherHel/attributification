@@ -48,9 +48,10 @@ public final class AttributificationNeoForgeConfig
         return config;
     }
 
+    /^* Until NeoForge has loaded the file, the default level is used. ^/
     @Override
     public LogLevel getPlatformLogLevel() {
-        return logLevelValue.get();
+        return spec.isLoaded() ? logLevelValue.get() : LogLevel.WARNINGS;
     }
 
     /^*

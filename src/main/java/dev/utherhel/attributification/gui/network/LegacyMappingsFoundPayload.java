@@ -23,9 +23,9 @@ public record LegacyMappingsFoundPayload(int count) implements CustomPacketPaylo
     //? if >=1.20.5 {
     public static final Type<LegacyMappingsFoundPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "legacy_mappings_found")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("legacy_mappings_found"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "legacy_mappings_found")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("legacy_mappings_found"))
         *///?}
     );
 
@@ -37,7 +37,7 @@ public record LegacyMappingsFoundPayload(int count) implements CustomPacketPaylo
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "legacy_mappings_found");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("legacy_mappings_found"));
     *///?}
 
     public static LegacyMappingsFoundPayload decode(FriendlyByteBuf buf) {

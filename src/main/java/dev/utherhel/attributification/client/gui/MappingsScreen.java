@@ -1,10 +1,12 @@
 package dev.utherhel.attributification.client.gui;
 
 //? if >=1.20.5 {
+import com.google.gson.JsonObject;
 import dev.utherhel.attributification.gui.MappingFileNames;
 import dev.utherhel.attributification.gui.network.MappingFileEntry;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 //? if fabric {
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -36,6 +38,8 @@ import net.minecraft.network.chat.Component;
  * Layout follows the vanilla three-part convention (header / scrolling body /
  * footer) so nothing is ever drawn on top of a widget, and all networking for
  * the whole GUI is funnelled through the static {@code deliver*} methods.
+ * Results of save / delete / convert / read come back from the server through
+ * {@link #deliverOpResult}; nothing is reported as done before that.
  */
 //? if fabric {
 @Environment(EnvType.CLIENT)
@@ -76,50 +80,122 @@ public class MappingsScreen extends CompatScreen {
 
     // ── Shared client state ───────────────────────────────────────────────
 
+    /** How long the GUI waits for the server to answer a request: 10 seconds. */
+    static final int RESPONSE_TIMEOUT_TICKS = 200;
+
+    private static final String RESULT_PREFIX = "gui.attributification.mappings.result.";
+
     /**
      * Attribute IDs from the server. Cached statically so the search popup
      * works no matter which sub-screen is open when the packet arrives.
      */
     private static List<String> attributeCache = List.of();
+    private static Set<String> attributeSet = Set.of();
+    /** Bumped whenever the attribute list changes, so open screens notice a late one. */
+    private static int attributesVersion;
 
     private static int legacyMappingsCount;
 
+    /** File whose content was requested and not answered yet; {@code null} when nothing is loading. */
+    private static String pendingOpenId;
+    private static int pendingOpenTicks;
+    /** Ticks left to wait for the answer to Convert; 0 when no conversion is pending. */
+    private static int convertTicks;
+    /** The editor whose save is waiting for the server's answer. */
+    private static MappingEditorScreen savingEditor;
+
+    /** Root screen of the current GUI session: gets results while a sub-screen is open. */
+    private static MappingsScreen root;
+
     static List<String> attributes() {
         return attributeCache;
+    }
+
+    static Set<String> knownAttributes() {
+        return attributeSet;
+    }
+
+    static int attributesVersion() {
+        return attributesVersion;
     }
 
     static void requestAttributesIfMissing() {
         if (attributeCache.isEmpty()) callbacks.requestAttributesList();
     }
 
+    /** Called by the editor when it sends a save, so the answer can be routed back to it. */
+    static void beginSave(MappingEditorScreen editor) {
+        savingEditor = editor;
+    }
+
+    /** Called by the editor when it stops waiting (timeout). */
+    static void endSave(MappingEditorScreen editor) {
+        if (savingEditor == editor) savingEditor = null;
+    }
+
+    /**
+     * Forgets everything cached for the current server: attribute list, legacy
+     * count and requests still waiting for an answer. Called on disconnect.
+     */
+    public static void resetClientState() {
+        attributeCache = List.of();
+        attributeSet = Set.of();
+        attributesVersion++;
+        legacyMappingsCount = 0;
+        pendingOpenId = null;
+        pendingOpenTicks = 0;
+        convertTicks = 0;
+        savingEditor = null;
+        root = null;
+    }
+
     // ── Static delivery (called from the loader payload handlers) ─────────
 
     public static void deliverOpen() {
+        Screen screen = current();
+        if (screen instanceof MappingsScreen open) {
+            open.refreshFiles();
+            return;
+        }
+        // Reopening must not throw away an edit in progress.
+        if (hasUnsavedWork(screen)) {
+            if (root != null) root.refreshFiles();
+            return;
+        }
         ClientScreens.open(new MappingsScreen());
     }
 
     public static void deliverFilesList(List<MappingFileEntry> files) {
-        if (current() instanceof MappingsScreen screen) {
-            screen.onFilesList(files);
-        }
+        MappingsScreen target = target();
+        if (target != null) target.onFilesList(files);
     }
 
     public static void deliverFileContent(String fileName, String json) {
+        // Only the answer to the file that is loading: a late answer for an
+        // earlier click must not open a different file.
+        if (pendingOpenId == null || !pendingOpenId.equals(fileName)) return;
+        pendingOpenId = null;
         if (current() instanceof MappingsScreen screen) {
             screen.onFileContent(fileName, json);
+        } else if (root != null) {
+            root.refreshButtons();
         }
     }
 
     public static void deliverAttributes(List<String> attributes) {
         attributeCache = List.copyOf(attributes);
+        attributeSet = Set.copyOf(attributes);
+        attributesVersion++;
     }
 
     public static void deliverLegacyCount(int count) {
-        legacyMappingsCount = count;
-        if (current() instanceof MappingsScreen screen) {
-            screen.refreshButtons();
+        legacyMappingsCount = Math.max(0, count);
+        convertTicks = 0;
+        MappingsScreen target = target();
+        if (target != null) {
+            target.refreshButtons();
             if (count > 0) {
-                screen.setStatus(
+                target.setStatus(
                     Component.translatable(
                         "gui.attributification.mappings.status.legacy_found",
                         count
@@ -129,15 +205,143 @@ public class MappingsScreen extends CompatScreen {
         }
     }
 
+    /**
+     * The server's answer to a request.
+     *
+     * @param op         {@code save}, {@code delete}, {@code convert} or {@code read}
+     * @param fileId     the file the request was about ({@code null} for convert)
+     * @param ok         whether it succeeded
+     * @param messageKey translation key of the message, or its last part after
+     *                   {@code gui.attributification.mappings.result.}; may be empty
+     */
+    public static void deliverOpResult(
+        String op,
+        String fileId,
+        boolean ok,
+        String messageKey
+    ) {
+        String key = resultKey(op, ok, messageKey);
+        Component message = resultMessage(key, fileId, ok);
+        MappingsScreen target = target();
+        switch (op == null ? "" : op) {
+            case "save" -> {
+                MappingEditorScreen editor = savingEditor;
+                if (editor != null && editor.isFor(fileId)) {
+                    savingEditor = null;
+                    editor.onSaveResult(ok, key, message);
+                } else if (target != null) {
+                    target.setStatus(message);
+                }
+                if (ok && target != null) target.refreshFiles();
+            }
+            case "delete" -> {
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshFiles();
+                }
+            }
+            case "convert" -> {
+                convertTicks = 0;
+                int converted = legacyMappingsCount;
+                if (ok) {
+                    legacyMappingsCount = 0;
+                    if (key.equals(RESULT_PREFIX + "converted")) {
+                        message = Component.translatable(
+                            "gui.attributification.mappings.status.legacy_converted",
+                            converted
+                        ).withStyle(ChatFormatting.GREEN);
+                    }
+                }
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshButtons();
+                    if (ok) target.refreshFiles();
+                }
+            }
+            case "read" -> {
+                // Success arrives as the file content itself.
+                if (ok) return;
+                if (pendingOpenId != null && (fileId == null || pendingOpenId.equals(fileId))) {
+                    pendingOpenId = null;
+                }
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshButtons();
+                }
+            }
+            default -> {
+                if (target != null) target.setStatus(message);
+            }
+        }
+    }
+
+    /** Full translation key for a result; a bare name such as {@code saved} gets the result prefix. */
+    private static String resultKey(String op, boolean ok, String messageKey) {
+        if (messageKey == null || messageKey.isBlank()) {
+            if (!ok) return RESULT_PREFIX + "io_error";
+            return switch (op == null ? "" : op) {
+                case "delete" -> RESULT_PREFIX + "deleted";
+                case "convert" -> RESULT_PREFIX + "converted";
+                default -> RESULT_PREFIX + "saved";
+            };
+        }
+        String trimmed = messageKey.trim();
+        return trimmed.indexOf('.') < 0 ? RESULT_PREFIX + trimmed : trimmed;
+    }
+
+    private static Component resultMessage(String key, String fileId, boolean ok) {
+        ChatFormatting color = !ok
+            ? ChatFormatting.RED
+            : key.endsWith(".reload_required")
+                ? ChatFormatting.YELLOW
+                : ChatFormatting.GREEN;
+        return Component.translatable(
+            key,
+            fileId == null ? "" : MappingFileNames.fileNameOf(fileId)
+        ).withStyle(color);
+    }
+
+    /** "Error: the server did not respond". */
+    static Component timeoutMessage() {
+        return Component.translatable(
+            "gui.attributification.mappings.status.error",
+            Component.translatable("gui.attributification.mappings.status.timeout")
+        ).withStyle(ChatFormatting.RED);
+    }
+
+    /** True while an editor (or one of its sub-screens) holds work that is not on the server yet. */
+    private static boolean hasUnsavedWork(Screen screen) {
+        if (screen instanceof MappingEditorScreen editor) {
+            return editor.isDirty();
+        }
+        // An entry editor or the attribute picker sits on top of an editor
+        // with an entry being changed right now.
+        return (
+            screen instanceof MappingEntryScreen ||
+            screen instanceof AttributeSearchScreen
+        );
+    }
+
+    /** The visible root screen, or the session's root while a sub-screen is open. */
+    private static MappingsScreen target() {
+        return current() instanceof MappingsScreen screen ? screen : root;
+    }
+
     private static Screen current() {
         return ClientScreens.current();
     }
 
+    /** A file the server cannot write: in a subfolder, or with characters a GUI file may not have. */
+    static boolean isUnsupported(MappingFileEntry file) {
+        return !MappingFileNames.isValidId(file.fileName());
+    }
+
     // ── Instance state ────────────────────────────────────────────────────
 
+    // The header holds the title and, under it, the status line.
     private final HeaderAndFooterLayout layout = new HeaderAndFooterLayout(
         this,
-        33,
+        45,
         60
     );
 
@@ -146,11 +350,14 @@ public class MappingsScreen extends CompatScreen {
     private Button createButton, editButton, deleteButton, convertButton;
 
     private List<MappingFileEntry> files = List.of();
-    private Component status = Component.empty();
+    /** False until the first file list arrives, so "no files" is not shown while loading. */
+    private boolean filesLoaded;
+    private Component status;
     private int statusTimer;
 
     public MappingsScreen() {
         super(Component.translatable("gui.attributification.mappings.title"));
+        root = this;
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
@@ -234,7 +441,7 @@ public class MappingsScreen extends CompatScreen {
                     "gui.attributification.mappings.convert_legacy",
                     legacyMappingsCount
                 ),
-                b -> callbacks.convertLegacyMappings()
+                b -> convertLegacy()
             )
                 .width(96)
                 .build()
@@ -243,7 +450,7 @@ public class MappingsScreen extends CompatScreen {
         bottom.addChild(
             Button.builder(
                 Component.translatable("gui.attributification.mappings.refresh"),
-                b -> callbacks.requestFiles()
+                b -> refreshFiles()
             )
                 .width(64)
                 .build()
@@ -261,9 +468,10 @@ public class MappingsScreen extends CompatScreen {
 
         layout.visitWidgets(this::addRenderableWidget);
         refreshPositions();
+        if (filesLoaded) fileList.reload(files, null);
         refreshButtons();
 
-        callbacks.requestFiles();
+        refreshFiles();
         requestAttributesIfMissing();
     }
 
@@ -279,9 +487,12 @@ public class MappingsScreen extends CompatScreen {
 
     /** Keeps button enablement in sync with the current selection. */
     private void refreshButtons() {
+        if (editButton == null) return;
         MappingFileEntry selected = selectedFile();
-        editButton.active = selected != null;
-        deleteButton.active = selected != null && selected.editable();
+        boolean unsupported = selected != null && isUnsupported(selected);
+        boolean loading = pendingOpenId != null;
+        editButton.active = selected != null && !unsupported && !loading;
+        deleteButton.active = selected != null && selected.editable() && !unsupported;
         createButton.active = !newFileField.getValue().isBlank();
 
         // A read-only file cannot be edited in place, but it can be overridden
@@ -294,19 +505,24 @@ public class MappingsScreen extends CompatScreen {
                     : "gui.attributification.mappings.edit"
             )
         );
+        Tooltip unsupportedTooltip = Tooltip.create(
+            Component.translatable("gui.attributification.mappings.nested_tooltip")
+        );
         editButton.setTooltip(
-            override
-                ? Tooltip.create(
-                    Component.translatable(
-                        "gui.attributification.mappings.override_tooltip"
+            unsupported
+                ? unsupportedTooltip
+                : override
+                    ? Tooltip.create(
+                        Component.translatable(
+                            "gui.attributification.mappings.override_tooltip"
+                        )
                     )
-                )
-                : null
+                    : null
         );
 
         boolean hasLegacy = legacyMappingsCount > 0;
         convertButton.visible = hasLegacy;
-        convertButton.active = hasLegacy;
+        convertButton.active = hasLegacy && convertTicks == 0;
         convertButton.setMessage(
             Component.translatable(
                 "gui.attributification.mappings.convert_legacy",
@@ -314,7 +530,9 @@ public class MappingsScreen extends CompatScreen {
             )
         );
 
-        if (override) {
+        if (unsupported) {
+            deleteButton.setTooltip(unsupportedTooltip);
+        } else if (override) {
             deleteButton.setTooltip(
                 Tooltip.create(
                     Component.translatable(
@@ -333,6 +551,10 @@ public class MappingsScreen extends CompatScreen {
     }
 
     // ── Actions ───────────────────────────────────────────────────────────
+
+    private void refreshFiles() {
+        callbacks.requestFiles();
+    }
 
     private void createFile() {
         String fileName = MappingFileNames.normalizeTypedName(
@@ -362,32 +584,35 @@ public class MappingsScreen extends CompatScreen {
         List<EditableMapping> entries = new ArrayList<>();
         entries.add(new EditableMapping());
         ClientScreens.open(
-            new MappingEditorScreen(this, id, entries, EditorMode.EDIT)
+            new MappingEditorScreen(this, id, new JsonObject(), entries, EditorMode.EDIT)
         );
     }
 
     private void openSelected() {
         MappingFileEntry file = selectedFile();
-        if (file == null) return;
+        if (file == null || pendingOpenId != null || isUnsupported(file)) return;
+        pendingOpenId = file.fileName();
+        pendingOpenTicks = RESPONSE_TIMEOUT_TICKS;
         setStatus(Component.translatable("gui.attributification.mappings.loading"));
+        refreshButtons();
         callbacks.requestFileContent(file.fileName());
         requestAttributesIfMissing();
     }
 
     private void confirmDelete() {
         MappingFileEntry file = selectedFile();
-        if (file == null || !file.editable()) return;
+        if (file == null || !file.editable() || isUnsupported(file)) return;
         ClientScreens.open(
             new ConfirmScreen(
                 confirmed -> {
                     if (confirmed) {
+                        // The result is shown when the server answers.
                         callbacks.deleteFile(file.fileName());
                         setStatus(
                             Component.translatable(
-                                "gui.attributification.mappings.status.deleted"
+                                "gui.attributification.mappings.deleting"
                             )
                         );
-                        callbacks.requestFiles();
                     }
                     ClientScreens.open(this);
                 },
@@ -399,10 +624,19 @@ public class MappingsScreen extends CompatScreen {
         );
     }
 
+    private void convertLegacy() {
+        if (legacyMappingsCount <= 0 || convertTicks > 0) return;
+        convertTicks = RESPONSE_TIMEOUT_TICKS;
+        refreshButtons();
+        callbacks.convertLegacyMappings();
+    }
+
     // ── Data in ───────────────────────────────────────────────────────────
 
     private void onFilesList(List<MappingFileEntry> newFiles) {
         this.files = List.copyOf(newFiles);
+        this.filesLoaded = true;
+        if (fileList == null) return;
         String previous = selectedFile() == null
             ? null
             : selectedFile().fileName();
@@ -424,9 +658,11 @@ public class MappingsScreen extends CompatScreen {
             ? EditorMode.EDIT
             : EditorMode.OVERRIDE;
 
+        JsonObject template;
         List<EditableMapping> entries;
         try {
-            entries = EditableMapping.parseFile(json);
+            template = EditableMapping.parseRoot(json);
+            entries = EditableMapping.parseEntries(template);
         } catch (Exception e) {
             setStatus(
                 Component.translatable(
@@ -434,24 +670,14 @@ public class MappingsScreen extends CompatScreen {
                     String.valueOf(e.getMessage())
                 ).withStyle(ChatFormatting.RED)
             );
+            refreshButtons();
             return;
         }
+        status = null;
+        refreshButtons();
         ClientScreens.open(
-            new MappingEditorScreen(this, fileName, entries, mode)
+            new MappingEditorScreen(this, fileName, template, entries, mode)
         );
-    }
-
-    /** Called by the editor after a successful save. */
-    void onSaved(String fileName, EditorMode mode) {
-        setStatus(
-            Component.translatable(
-                mode.isOverride()
-                    ? "gui.attributification.mappings.status.overridden"
-                    : "gui.attributification.mappings.status.saved",
-                fileName
-            ).withStyle(ChatFormatting.GREEN)
-        );
-        callbacks.requestFiles();
     }
 
     void setStatus(Component text) {
@@ -464,7 +690,15 @@ public class MappingsScreen extends CompatScreen {
     @Override
     protected void renderOverlay(GuiGfx context, int mouseX, int mouseY, float delta) {
 
-        if (files.isEmpty()) {
+        if (!filesLoaded) {
+            context.centeredText(
+                font,
+                Component.translatable("gui.attributification.mappings.loading"),
+                width / 2,
+                layout.getHeaderHeight() + 24,
+                0xFFA0A0A0
+            );
+        } else if (files.isEmpty()) {
             context.centeredText(
                 font,
                 Component.translatable("gui.attributification.mappings.no_files"),
@@ -474,12 +708,13 @@ public class MappingsScreen extends CompatScreen {
             );
         }
 
-        if (statusTimer > 0 && status != Component.empty()) {
+        // Below the title, inside the header, so it never covers either.
+        if (statusTimer > 0 && status != null) {
             context.centeredText(
                 font,
                 status,
                 width / 2,
-                layout.getHeaderHeight() - 14,
+                layout.getHeaderHeight() - 12,
                 0xFFFFFFFF
             );
         }
@@ -489,6 +724,15 @@ public class MappingsScreen extends CompatScreen {
     public void tick() {
         super.tick();
         if (statusTimer > 0) statusTimer--;
+        if (pendingOpenId != null && --pendingOpenTicks <= 0) {
+            pendingOpenId = null;
+            setStatus(timeoutMessage());
+            refreshButtons();
+        }
+        if (convertTicks > 0 && --convertTicks == 0) {
+            setStatus(timeoutMessage());
+            refreshButtons();
+        }
     }
 
     @Override
@@ -535,15 +779,31 @@ public class MappingsScreen extends CompatScreen {
     private class FileEntry extends CompatObjectEntry<FileEntry> {
 
         private final MappingFileEntry file;
+        private final Component badge;
+        private final int badgeColor;
         private long lastClickTime;
 
         FileEntry(MappingFileEntry file) {
             this.file = file;
+            if (isUnsupported(file)) {
+                badge = Component.translatable("gui.attributification.mappings.nested");
+                badgeColor = 0xFFB07070;
+            } else if (file.editable()) {
+                badge = Component.translatable("gui.attributification.mappings.world");
+                badgeColor = 0xFF70B070;
+            } else {
+                badge = Component.translatable("gui.attributification.mappings.read_only");
+                badgeColor = 0xFF808080;
+            }
         }
 
         @Override
         public Component getNarration() {
-            return Component.literal(file.fileName());
+            return Component.translatable(
+                "gui.attributification.mappings.file_narration",
+                file.fileName(),
+                badge
+            );
         }
 
         @Override
@@ -562,16 +822,13 @@ public class MappingsScreen extends CompatScreen {
             int textY = y + (entryHeight - 9) / 2;
 
             // Right-hand badge first, so the name can be clipped against it.
-            Component badge = file.editable()
-                ? Component.translatable("gui.attributification.mappings.world")
-                : Component.translatable("gui.attributification.mappings.read_only");
             int badgeWidth = textRenderer.width(badge);
             context.text(
                 textRenderer,
                 badge,
                 x + entryWidth - badgeWidth - 4,
                 textY,
-                file.editable() ? 0xFF70B070 : 0xFF808080
+                badgeColor
             );
 
             // "namespace/name.json" — the namespace is dimmed, since it only
@@ -594,13 +851,13 @@ public class MappingsScreen extends CompatScreen {
                 Component.literal(name),
                 nsX,
                 textY,
-                file.editable() ? 0xFFFFFFFF : 0xFFA0A0A0
+                file.editable() && !isUnsupported(file) ? 0xFFFFFFFF : 0xFFA0A0A0
             );
             context.disableScissor();
         }
 
         @Override
-        protected boolean onClick(double mouseX, double mouseY, int button) {
+        protected boolean onClick(Click click) {
             MappingsScreen.this.fileList.setSelected(this);
             long now = Util.getMillis();
             if (now - lastClickTime < 250L) {
@@ -612,10 +869,12 @@ public class MappingsScreen extends CompatScreen {
     }
 }
 //?} else {
-/*import dev.utherhel.attributification.gui.MappingFileNames;
+/*import com.google.gson.JsonObject;
+import dev.utherhel.attributification.gui.MappingFileNames;
 import dev.utherhel.attributification.gui.network.MappingFileEntry;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -637,6 +896,8 @@ import net.minecraft.network.chat.Component;
  * Layout follows the vanilla three-part convention (header / scrolling body /
  * footer) so nothing is ever drawn on top of a widget, and all networking for
  * the whole GUI is funnelled through the static {@code deliver*} methods.
+ * Results of save / delete / convert / read come back from the server through
+ * {@link #deliverOpResult}; nothing is reported as done before that.
  ^/
 public class MappingsScreen extends Screen {
 
@@ -674,50 +935,122 @@ public class MappingsScreen extends Screen {
 
     // ── Shared client state ───────────────────────────────────────────────
 
+    /^* How long the GUI waits for the server to answer a request: 10 seconds. ^/
+    static final int RESPONSE_TIMEOUT_TICKS = 200;
+
+    private static final String RESULT_PREFIX = "gui.attributification.mappings.result.";
+
     /^*
      * Attribute IDs from the server. Cached statically so the search popup
      * works no matter which sub-screen is open when the packet arrives.
      ^/
     private static List<String> attributeCache = List.of();
+    private static Set<String> attributeSet = Set.of();
+    /^* Bumped whenever the attribute list changes, so open screens notice a late one. ^/
+    private static int attributesVersion;
 
     private static int legacyMappingsCount;
 
+    /^* File whose content was requested and not answered yet; {@code null} when nothing is loading. ^/
+    private static String pendingOpenId;
+    private static int pendingOpenTicks;
+    /^* Ticks left to wait for the answer to Convert; 0 when no conversion is pending. ^/
+    private static int convertTicks;
+    /^* The editor whose save is waiting for the server's answer. ^/
+    private static MappingEditorScreen savingEditor;
+
+    /^* Root screen of the current GUI session: gets results while a sub-screen is open. ^/
+    private static MappingsScreen root;
+
     static List<String> attributes() {
         return attributeCache;
+    }
+
+    static Set<String> knownAttributes() {
+        return attributeSet;
+    }
+
+    static int attributesVersion() {
+        return attributesVersion;
     }
 
     static void requestAttributesIfMissing() {
         if (attributeCache.isEmpty()) callbacks.requestAttributesList();
     }
 
+    /^* Called by the editor when it sends a save, so the answer can be routed back to it. ^/
+    static void beginSave(MappingEditorScreen editor) {
+        savingEditor = editor;
+    }
+
+    /^* Called by the editor when it stops waiting (timeout). ^/
+    static void endSave(MappingEditorScreen editor) {
+        if (savingEditor == editor) savingEditor = null;
+    }
+
+    /^*
+     * Forgets everything cached for the current server: attribute list, legacy
+     * count and requests still waiting for an answer. Called on disconnect.
+     ^/
+    public static void resetClientState() {
+        attributeCache = List.of();
+        attributeSet = Set.of();
+        attributesVersion++;
+        legacyMappingsCount = 0;
+        pendingOpenId = null;
+        pendingOpenTicks = 0;
+        convertTicks = 0;
+        savingEditor = null;
+        root = null;
+    }
+
     // ── Static delivery (called from the loader payload handlers) ─────────
 
     public static void deliverOpen() {
+        Screen screen = current();
+        if (screen instanceof MappingsScreen open) {
+            open.refreshFiles();
+            return;
+        }
+        // Reopening must not throw away an edit in progress.
+        if (hasUnsavedWork(screen)) {
+            if (root != null) root.refreshFiles();
+            return;
+        }
         Minecraft.getInstance().setScreen(new MappingsScreen());
     }
 
     public static void deliverFilesList(List<MappingFileEntry> files) {
-        if (current() instanceof MappingsScreen screen) {
-            screen.onFilesList(files);
-        }
+        MappingsScreen target = target();
+        if (target != null) target.onFilesList(files);
     }
 
     public static void deliverFileContent(String fileName, String json) {
+        // Only the answer to the file that is loading: a late answer for an
+        // earlier click must not open a different file.
+        if (pendingOpenId == null || !pendingOpenId.equals(fileName)) return;
+        pendingOpenId = null;
         if (current() instanceof MappingsScreen screen) {
             screen.onFileContent(fileName, json);
+        } else if (root != null) {
+            root.refreshButtons();
         }
     }
 
     public static void deliverAttributes(List<String> attributes) {
         attributeCache = List.copyOf(attributes);
+        attributeSet = Set.copyOf(attributes);
+        attributesVersion++;
     }
 
     public static void deliverLegacyCount(int count) {
-        legacyMappingsCount = count;
-        if (current() instanceof MappingsScreen screen) {
-            screen.refreshButtons();
+        legacyMappingsCount = Math.max(0, count);
+        convertTicks = 0;
+        MappingsScreen target = target();
+        if (target != null) {
+            target.refreshButtons();
             if (count > 0) {
-                screen.setStatus(
+                target.setStatus(
                     Component.translatable(
                         "gui.attributification.mappings.status.legacy_found",
                         count
@@ -727,13 +1060,141 @@ public class MappingsScreen extends Screen {
         }
     }
 
+    /^*
+     * The server's answer to a request.
+     *
+     * @param op         {@code save}, {@code delete}, {@code convert} or {@code read}
+     * @param fileId     the file the request was about ({@code null} for convert)
+     * @param ok         whether it succeeded
+     * @param messageKey translation key of the message, or its last part after
+     *                   {@code gui.attributification.mappings.result.}; may be empty
+     ^/
+    public static void deliverOpResult(
+        String op,
+        String fileId,
+        boolean ok,
+        String messageKey
+    ) {
+        String key = resultKey(op, ok, messageKey);
+        Component message = resultMessage(key, fileId, ok);
+        MappingsScreen target = target();
+        switch (op == null ? "" : op) {
+            case "save" -> {
+                MappingEditorScreen editor = savingEditor;
+                if (editor != null && editor.isFor(fileId)) {
+                    savingEditor = null;
+                    editor.onSaveResult(ok, key, message);
+                } else if (target != null) {
+                    target.setStatus(message);
+                }
+                if (ok && target != null) target.refreshFiles();
+            }
+            case "delete" -> {
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshFiles();
+                }
+            }
+            case "convert" -> {
+                convertTicks = 0;
+                int converted = legacyMappingsCount;
+                if (ok) {
+                    legacyMappingsCount = 0;
+                    if (key.equals(RESULT_PREFIX + "converted")) {
+                        message = Component.translatable(
+                            "gui.attributification.mappings.status.legacy_converted",
+                            converted
+                        ).withStyle(ChatFormatting.GREEN);
+                    }
+                }
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshButtons();
+                    if (ok) target.refreshFiles();
+                }
+            }
+            case "read" -> {
+                // Success arrives as the file content itself.
+                if (ok) return;
+                if (pendingOpenId != null && (fileId == null || pendingOpenId.equals(fileId))) {
+                    pendingOpenId = null;
+                }
+                if (target != null) {
+                    target.setStatus(message);
+                    target.refreshButtons();
+                }
+            }
+            default -> {
+                if (target != null) target.setStatus(message);
+            }
+        }
+    }
+
+    /^* Full translation key for a result; a bare name such as {@code saved} gets the result prefix. ^/
+    private static String resultKey(String op, boolean ok, String messageKey) {
+        if (messageKey == null || messageKey.isBlank()) {
+            if (!ok) return RESULT_PREFIX + "io_error";
+            return switch (op == null ? "" : op) {
+                case "delete" -> RESULT_PREFIX + "deleted";
+                case "convert" -> RESULT_PREFIX + "converted";
+                default -> RESULT_PREFIX + "saved";
+            };
+        }
+        String trimmed = messageKey.trim();
+        return trimmed.indexOf('.') < 0 ? RESULT_PREFIX + trimmed : trimmed;
+    }
+
+    private static Component resultMessage(String key, String fileId, boolean ok) {
+        ChatFormatting color = !ok
+            ? ChatFormatting.RED
+            : key.endsWith(".reload_required")
+                ? ChatFormatting.YELLOW
+                : ChatFormatting.GREEN;
+        return Component.translatable(
+            key,
+            fileId == null ? "" : MappingFileNames.fileNameOf(fileId)
+        ).withStyle(color);
+    }
+
+    /^* "Error: the server did not respond". ^/
+    static Component timeoutMessage() {
+        return Component.translatable(
+            "gui.attributification.mappings.status.error",
+            Component.translatable("gui.attributification.mappings.status.timeout")
+        ).withStyle(ChatFormatting.RED);
+    }
+
+    /^* True while an editor (or one of its sub-screens) holds work that is not on the server yet. ^/
+    private static boolean hasUnsavedWork(Screen screen) {
+        if (screen instanceof MappingEditorScreen editor) {
+            return editor.isDirty();
+        }
+        // An entry editor or the attribute picker sits on top of an editor
+        // with an entry being changed right now.
+        return (
+            screen instanceof MappingEntryScreen ||
+            screen instanceof AttributeSearchScreen
+        );
+    }
+
+    /^* The visible root screen, or the session's root while a sub-screen is open. ^/
+    private static MappingsScreen target() {
+        return current() instanceof MappingsScreen screen ? screen : root;
+    }
+
     private static Screen current() {
         return Minecraft.getInstance().screen;
     }
 
+    /^* A file the server cannot write: in a subfolder, or with characters a GUI file may not have. ^/
+    static boolean isUnsupported(MappingFileEntry file) {
+        return !MappingFileNames.isValidId(file.fileName());
+    }
+
     // ── Instance state ────────────────────────────────────────────────────
 
-    private static final int HEADER_HEIGHT = 33;
+    // The header holds the title and, under it, the status line.
+    private static final int HEADER_HEIGHT = 45;
     private static final int FOOTER_HEIGHT = 60;
     /^* Total width of the footer's row 2 — the grid column both rows share. ^/
     private static final int ROW_WIDTH = 398;
@@ -744,11 +1205,14 @@ public class MappingsScreen extends Screen {
     private Button refreshButton, doneButton;
 
     private List<MappingFileEntry> files = List.of();
-    private Component status = Component.empty();
+    /^* False until the first file list arrives, so "no files" is not shown while loading. ^/
+    private boolean filesLoaded;
+    private Component status;
     private int statusTimer;
 
     public MappingsScreen() {
         super(Component.translatable("gui.attributification.mappings.title"));
+        root = this;
     }
 
     // ── Init ──────────────────────────────────────────────────────────────
@@ -794,12 +1258,12 @@ public class MappingsScreen extends Screen {
                 "gui.attributification.mappings.convert_legacy",
                 legacyMappingsCount
             ),
-            b -> callbacks.convertLegacyMappings()
+            b -> convertLegacy()
         ).bounds(0, 0, 96, 20).build();
 
         refreshButton = Button.builder(
             Component.translatable("gui.attributification.mappings.refresh"),
-            b -> callbacks.requestFiles()
+            b -> refreshFiles()
         ).bounds(0, 0, 64, 20).build();
 
         doneButton = Button.builder(
@@ -816,9 +1280,10 @@ public class MappingsScreen extends Screen {
         addRenderableWidget(doneButton);
 
         refreshPositions();
+        if (filesLoaded) fileList.reload(files, null);
         refreshButtons();
 
-        callbacks.requestFiles();
+        refreshFiles();
         requestAttributesIfMissing();
     }
 
@@ -851,11 +1316,16 @@ public class MappingsScreen extends Screen {
 
     /^* Keeps button enablement in sync with the current selection. ^/
     private void refreshButtons() {
+        if (editButton == null) return;
         MappingFileEntry selected = selectedFile();
-        editButton.active = selected != null;
-        deleteButton.active = selected != null && selected.editable();
+        boolean unsupported = selected != null && isUnsupported(selected);
+        boolean loading = pendingOpenId != null;
+        editButton.active = selected != null && !unsupported && !loading;
+        deleteButton.active = selected != null && selected.editable() && !unsupported;
         createButton.active = !newFileField.getValue().isBlank();
 
+        // A read-only file cannot be edited in place, but it can be overridden
+        // by a copy in the world datapack — so the button offers that instead.
         boolean override = selected != null && !selected.editable();
         editButton.setMessage(
             Component.translatable(
@@ -864,19 +1334,24 @@ public class MappingsScreen extends Screen {
                     : "gui.attributification.mappings.edit"
             )
         );
+        Tooltip unsupportedTooltip = Tooltip.create(
+            Component.translatable("gui.attributification.mappings.nested_tooltip")
+        );
         editButton.setTooltip(
-            override
-                ? Tooltip.create(
-                    Component.translatable(
-                        "gui.attributification.mappings.override_tooltip"
+            unsupported
+                ? unsupportedTooltip
+                : override
+                    ? Tooltip.create(
+                        Component.translatable(
+                            "gui.attributification.mappings.override_tooltip"
+                        )
                     )
-                )
-                : null
+                    : null
         );
 
         boolean hasLegacy = legacyMappingsCount > 0;
         convertButton.visible = hasLegacy;
-        convertButton.active = hasLegacy;
+        convertButton.active = hasLegacy && convertTicks == 0;
         convertButton.setMessage(
             Component.translatable(
                 "gui.attributification.mappings.convert_legacy",
@@ -884,7 +1359,9 @@ public class MappingsScreen extends Screen {
             )
         );
 
-        if (override) {
+        if (unsupported) {
+            deleteButton.setTooltip(unsupportedTooltip);
+        } else if (override) {
             deleteButton.setTooltip(
                 Tooltip.create(
                     Component.translatable(
@@ -903,6 +1380,10 @@ public class MappingsScreen extends Screen {
     }
 
     // ── Actions ───────────────────────────────────────────────────────────
+
+    private void refreshFiles() {
+        callbacks.requestFiles();
+    }
 
     private void createFile() {
         String fileName = MappingFileNames.normalizeTypedName(
@@ -931,35 +1412,38 @@ public class MappingsScreen extends Screen {
         newFileField.setValue("");
         List<EditableMapping> entries = new ArrayList<>();
         entries.add(new EditableMapping());
-        minecraft.setScreen(
-            new MappingEditorScreen(this, id, entries, EditorMode.EDIT)
+        Minecraft.getInstance().setScreen(
+            new MappingEditorScreen(this, id, new JsonObject(), entries, EditorMode.EDIT)
         );
     }
 
     private void openSelected() {
         MappingFileEntry file = selectedFile();
-        if (file == null) return;
+        if (file == null || pendingOpenId != null || isUnsupported(file)) return;
+        pendingOpenId = file.fileName();
+        pendingOpenTicks = RESPONSE_TIMEOUT_TICKS;
         setStatus(Component.translatable("gui.attributification.mappings.loading"));
+        refreshButtons();
         callbacks.requestFileContent(file.fileName());
         requestAttributesIfMissing();
     }
 
     private void confirmDelete() {
         MappingFileEntry file = selectedFile();
-        if (file == null || !file.editable()) return;
-        minecraft.setScreen(
+        if (file == null || !file.editable() || isUnsupported(file)) return;
+        Minecraft.getInstance().setScreen(
             new ConfirmScreen(
                 confirmed -> {
                     if (confirmed) {
+                        // The result is shown when the server answers.
                         callbacks.deleteFile(file.fileName());
                         setStatus(
                             Component.translatable(
-                                "gui.attributification.mappings.status.deleted"
+                                "gui.attributification.mappings.deleting"
                             )
                         );
-                        callbacks.requestFiles();
                     }
-                    minecraft.setScreen(this);
+                    Minecraft.getInstance().setScreen(this);
                 },
                 Component.translatable(
                     "gui.attributification.mappings.confirm_delete"
@@ -969,10 +1453,19 @@ public class MappingsScreen extends Screen {
         );
     }
 
+    private void convertLegacy() {
+        if (legacyMappingsCount <= 0 || convertTicks > 0) return;
+        convertTicks = RESPONSE_TIMEOUT_TICKS;
+        refreshButtons();
+        callbacks.convertLegacyMappings();
+    }
+
     // ── Data in ───────────────────────────────────────────────────────────
 
     private void onFilesList(List<MappingFileEntry> newFiles) {
         this.files = List.copyOf(newFiles);
+        this.filesLoaded = true;
+        if (fileList == null) return;
         String previous = selectedFile() == null
             ? null
             : selectedFile().fileName();
@@ -988,13 +1481,17 @@ public class MappingsScreen extends Screen {
                 break;
             }
         }
+        // Unknown files are treated as read-only: saving one still works, it
+        // just lands in the world datapack as an override.
         EditorMode mode = file != null && file.editable()
             ? EditorMode.EDIT
             : EditorMode.OVERRIDE;
 
+        JsonObject template;
         List<EditableMapping> entries;
         try {
-            entries = EditableMapping.parseFile(json);
+            template = EditableMapping.parseRoot(json);
+            entries = EditableMapping.parseEntries(template);
         } catch (Exception e) {
             setStatus(
                 Component.translatable(
@@ -1002,24 +1499,14 @@ public class MappingsScreen extends Screen {
                     String.valueOf(e.getMessage())
                 ).withStyle(ChatFormatting.RED)
             );
+            refreshButtons();
             return;
         }
-        minecraft.setScreen(
-            new MappingEditorScreen(this, fileName, entries, mode)
+        status = null;
+        refreshButtons();
+        Minecraft.getInstance().setScreen(
+            new MappingEditorScreen(this, fileName, template, entries, mode)
         );
-    }
-
-    /^* Called by the editor after a successful save. ^/
-    void onSaved(String fileName, EditorMode mode) {
-        setStatus(
-            Component.translatable(
-                mode.isOverride()
-                    ? "gui.attributification.mappings.status.overridden"
-                    : "gui.attributification.mappings.status.saved",
-                fileName
-            ).withStyle(ChatFormatting.GREEN)
-        );
-        callbacks.requestFiles();
     }
 
     void setStatus(Component text) {
@@ -1041,7 +1528,15 @@ public class MappingsScreen extends Screen {
             0xFFFFFF
         );
 
-        if (files.isEmpty()) {
+        if (!filesLoaded) {
+            context.drawCenteredString(
+                font,
+                Component.translatable("gui.attributification.mappings.loading"),
+                width / 2,
+                HEADER_HEIGHT + 24,
+                0xFFA0A0A0
+            );
+        } else if (files.isEmpty()) {
             context.drawCenteredString(
                 font,
                 Component.translatable("gui.attributification.mappings.no_files"),
@@ -1051,12 +1546,13 @@ public class MappingsScreen extends Screen {
             );
         }
 
-        if (statusTimer > 0 && status != Component.empty()) {
+        // Below the title, inside the header, so it never covers either.
+        if (statusTimer > 0 && status != null) {
             context.drawCenteredString(
                 font,
                 status,
                 width / 2,
-                HEADER_HEIGHT - 14,
+                HEADER_HEIGHT - 12,
                 0xFFFFFFFF
             );
         }
@@ -1066,6 +1562,15 @@ public class MappingsScreen extends Screen {
     public void tick() {
         super.tick();
         if (statusTimer > 0) statusTimer--;
+        if (pendingOpenId != null && --pendingOpenTicks <= 0) {
+            pendingOpenId = null;
+            setStatus(timeoutMessage());
+            refreshButtons();
+        }
+        if (convertTicks > 0 && --convertTicks == 0) {
+            setStatus(timeoutMessage());
+            refreshButtons();
+        }
     }
 
     @Override
@@ -1122,15 +1627,31 @@ public class MappingsScreen extends Screen {
     private class FileEntry extends ObjectSelectionList.Entry<FileEntry> {
 
         private final MappingFileEntry file;
+        private final Component badge;
+        private final int badgeColor;
         private long lastClickTime;
 
         FileEntry(MappingFileEntry file) {
             this.file = file;
+            if (isUnsupported(file)) {
+                badge = Component.translatable("gui.attributification.mappings.nested");
+                badgeColor = 0xFFB07070;
+            } else if (file.editable()) {
+                badge = Component.translatable("gui.attributification.mappings.world");
+                badgeColor = 0xFF70B070;
+            } else {
+                badge = Component.translatable("gui.attributification.mappings.read_only");
+                badgeColor = 0xFF808080;
+            }
         }
 
         @Override
         public Component getNarration() {
-            return Component.literal(file.fileName());
+            return Component.translatable(
+                "gui.attributification.mappings.file_narration",
+                file.fileName(),
+                badge
+            );
         }
 
         @Override
@@ -1150,16 +1671,13 @@ public class MappingsScreen extends Screen {
             int textY = y + (entryHeight - 9) / 2;
 
             // Right-hand badge first, so the name can be clipped against it.
-            Component badge = file.editable()
-                ? Component.translatable("gui.attributification.mappings.world")
-                : Component.translatable("gui.attributification.mappings.read_only");
             int badgeWidth = textRenderer.width(badge);
             context.drawString(
                 textRenderer,
                 badge,
                 x + entryWidth - badgeWidth - 4,
                 textY,
-                file.editable() ? 0xFF70B070 : 0xFF808080
+                badgeColor
             );
 
             // "namespace/name.json" — the namespace is dimmed, since it only
@@ -1182,7 +1700,7 @@ public class MappingsScreen extends Screen {
                 Component.literal(name),
                 nsX,
                 textY,
-                file.editable() ? 0xFFFFFFFF : 0xFFA0A0A0
+                file.editable() && !isUnsupported(file) ? 0xFFFFFFFF : 0xFFA0A0A0
             );
             context.disableScissor();
         }

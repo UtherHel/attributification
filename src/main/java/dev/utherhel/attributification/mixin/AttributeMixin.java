@@ -17,6 +17,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * OPTIMIZED: Changes translation key for all mappings
  * Uses AttributeUtils for shared caching
  * Source attribute always shows target's name
+ * <p>
+ * Collision warning: this replaces {@code Attribute.getDescriptionId()} globally, not only in item tooltips.
+ * Every caller sees the target's key for a source attribute — commands, the attribute screens and configs of
+ * other mods, anything that uses the description id as a lookup or sort key. Several sources mapped to the
+ * same target (wildcards, many-to-one merges) therefore share one name and cannot be told apart by it, and a
+ * mod that keys data by the description id gets the target's entry for a source. Use the registry id
+ * ({@link AttributeUtils#getAttributeIdDirect}) to identify an attribute. Kept as is on purpose: the source
+ * must read as its target wherever the player sees it.
  */
 @Mixin(Attribute.class)
 public class AttributeMixin {
@@ -74,6 +82,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * OPTIMIZED: Changes translation key for all mappings
  * Uses AttributeUtils for shared caching
  * Source attribute always shows target's name
+ * <p>
+ * Collision warning: this replaces {@code Attribute.getDescriptionId()} globally, not only in item tooltips.
+ * Every caller sees the target's key for a source attribute — commands, the attribute screens and configs of
+ * other mods, anything that uses the description id as a lookup or sort key. Several sources mapped to the
+ * same target (wildcards, many-to-one merges) therefore share one name and cannot be told apart by it, and a
+ * mod that keys data by the description id gets the target's entry for a source. Use the registry id
+ * ({@link AttributeUtils#getAttributeId}) to identify an attribute. Kept as is on purpose: the source
+ * must read as its target wherever the player sees it.
  ^/
 @Mixin(Attribute.class)
 public class AttributeMixin {

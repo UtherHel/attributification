@@ -46,6 +46,14 @@ public final class AttributificationForge {
         //?}
             AttributificationPayloadHandler.onDatapackSync(event.getPlayerList().getServer(), event.getPlayer()));
 
+        // The editor's reload and write-limit state belongs to one server (single player starts one per world)
+        //? if forge {
+        /^MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.server.ServerStoppedEvent event) ->
+        ^///?} else {
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) ->
+        //?}
+            dev.utherhel.attributification.gui.MappingFileService.onServerStopped());
+
         //? if forge {
         /^AttributificationPayloadHandler.register();
         ^///?} else {

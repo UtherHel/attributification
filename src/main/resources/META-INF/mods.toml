@@ -7,9 +7,10 @@ logoFile = "assets/${id}/icon.png"
 modId = "${id}"
 version = "${version}"
 displayName = "${name}"
+displayURL = "https://modrinth.com/mod/attributification"
 authors = "UtherHel"
 description = '''
-Unifies similar attributes from different mods with configurable conversion coefficients to prevent duplication and improve compatibility.
+Maps an attribute of one mod onto the matching attribute of another, so gear bonuses from both count toward one value. Mappings are data-pack files; operators can edit them in-game with /attributification gui.
 '''
 
 [[dependencies.${id}]]

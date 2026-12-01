@@ -37,16 +37,25 @@ stonecutter parameters {
     }
 }
 
+// README.md reaches the Modrinth page from one version only (build.*.gradle.kts): it has to be a real version
+val descriptionVariant: String = sc.properties["publish.modrinth_description_variant"]
+if (sc.properties.getAs<Boolean>("publish.modrinth") && subprojects.none { it.name == descriptionVariant }) {
+    throw GradleException("publish.modrinth_description_variant = \"$descriptionVariant\" is not one of the versions")
+}
+
 publishMods {
     val token: String? = env.fetchOrNull("GITHUB_TOKEN")
-    dryRun = token == null || sc.properties.getAs<Boolean>("publish.dry_run")
+    // publish.dry_run is on in the repository; -Ppublish.real=true makes a real run (see stonecutter.properties.toml)
+    val realRun: Boolean = providers.gradleProperty("publish.real").orNull == "true"
+    dryRun = token == null || (!realRun && sc.properties.getAs<Boolean>("publish.dry_run"))
 
     type = ReleaseType.STABLE
     version = sc.properties["mod.version"]
     displayName = "${sc.properties["mod.name"]} ${sc.properties["mod.version"]}"
     changelog = providers.fileContents(layout.projectDirectory.file("CHANGELOG-latest.md")).asText
 
-    github {
+    // The GitHub release only with publish.github on: without it no release is made, even when GITHUB_TOKEN is set
+    if (sc.properties.getAs<Boolean>("publish.github")) github {
         accessToken = token
         repository = "UtherHel/attributification"
         commitish = "main"

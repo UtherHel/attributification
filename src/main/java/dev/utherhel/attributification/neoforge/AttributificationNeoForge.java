@@ -21,7 +21,6 @@ import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import dev.utherhel.attributification.attribute.MappingSync;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 @Mod(Attributifaction.MOD_ID)
@@ -42,6 +41,9 @@ public final class AttributificationNeoForge {
         // Register event handlers on the NeoForge event bus (not mod bus)
         NeoForge.EVENT_BUS.register(AttributificationNeoForgeEvents.class);
         NeoForge.EVENT_BUS.register(this);
+        // The editor's reload and write-limit state belongs to one server (single player starts one per world)
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) ->
+            dev.utherhel.attributification.gui.MappingFileService.onServerStopped());
 
         // Register GUI event handlers on the mod event bus
         modEventBus.register(AttributificationPayloadHandler.class);
@@ -52,26 +54,21 @@ public final class AttributificationNeoForge {
             if (server == null) return;
             server.execute(() -> {
                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                    PacketDistributor.sendToPlayer(player, payload);
+                    // the channel is optional: a client without the mod gets nothing
+                    AttributificationPayloadHandler.sendTo(player, payload);
                 }
             });
         };
     }
 
     /^*
-     * Captures the current ResourceManager so the GUI payload handler
-     * can resolve built-in datapack files and trigger reloads.
+     * A player joined: sends the server's mappings (a reload reaches everyone through MappingSync.broadcaster).
      ^/
     @SubscribeEvent
     public void onDatapackSync(OnDatapackSyncEvent event) {
-        AttributificationPayloadHandler.currentResourceManager = event
-            .getPlayerList()
-            .getServer()
-            .getResourceManager();
-        // a player joined: the server's mappings (a reload reaches everyone through MappingSync.broadcaster)
         ServerPlayer joined = event.getPlayer();
         if (joined != null) {
-            PacketDistributor.sendToPlayer(joined, MappingSync.payload());
+            AttributificationPayloadHandler.sendTo(joined, MappingSync.payload());
         }
     }
 

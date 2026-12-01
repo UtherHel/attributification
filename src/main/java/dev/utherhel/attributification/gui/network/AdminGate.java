@@ -1,6 +1,9 @@
 package dev.utherhel.attributification.gui.network;
 
 import dev.utherhel.attributification.AttributificationLogger;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.server.level.ServerPlayer;
 //? if >=1.21.11 {
@@ -19,6 +22,11 @@ public final class AdminGate {
     /** Game master level (2), the level of {@code /gamerule} and similar commands. */
     public static final int PERMISSION_LEVEL = 2;
 
+    /** A refused player is logged at most once in this time; the refusals in between are counted. */
+    private static final long LOG_INTERVAL_MS = 60000;
+    /** Per player: time of the last warning, refusals not logged since. */
+    private static final Map<UUID, long[]> REFUSALS = new ConcurrentHashMap<>();
+
     private AdminGate() {
     }
 
@@ -29,9 +37,30 @@ public final class AdminGate {
         if (isOperator(player)) {
             return true;
         }
-        AttributificationLogger.warn("Ignoring mapping editor request from " + player.getName().getString()
-            + ": operator permission level " + PERMISSION_LEVEL + " required");
+        logRefusal(player);
         return false;
+    }
+
+    /** One warning per player per {@link #LOG_INTERVAL_MS}, so a client spamming requests cannot flood the log. */
+    private static void logRefusal(ServerPlayer player) {
+        long now = System.currentTimeMillis();
+        if (REFUSALS.size() > 256) {
+            REFUSALS.values().removeIf(entry -> now - entry[0] > LOG_INTERVAL_MS);
+        }
+        long[] entry = REFUSALS.computeIfAbsent(player.getUUID(), uuid -> new long[] {0, 0});
+        long suppressed;
+        synchronized (entry) {
+            if (entry[0] != 0 && now - entry[0] < LOG_INTERVAL_MS) {
+                entry[1]++;
+                return;
+            }
+            suppressed = entry[1];
+            entry[0] = now;
+            entry[1] = 0;
+        }
+        AttributificationLogger.warn("Ignoring a mapping editor request from " + player.getName().getString()
+            + ": it needs operator permission level " + PERMISSION_LEVEL + " (/op)"
+            + (suppressed > 0 ? " (" + suppressed + " more refused since the last warning)" : ""));
     }
 
     public static boolean isOperator(ServerPlayer player) {

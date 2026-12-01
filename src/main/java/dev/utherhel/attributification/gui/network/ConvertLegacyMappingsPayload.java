@@ -21,9 +21,9 @@ public record ConvertLegacyMappingsPayload() implements CustomPacketPayload {
     //? if >=1.20.5 {
     public static final Type<ConvertLegacyMappingsPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "convert_legacy_mappings")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("convert_legacy_mappings"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "convert_legacy_mappings")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("convert_legacy_mappings"))
         *///?}
     );
 
@@ -35,7 +35,7 @@ public record ConvertLegacyMappingsPayload() implements CustomPacketPayload {
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "convert_legacy_mappings");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("convert_legacy_mappings"));
     *///?}
 
     public static ConvertLegacyMappingsPayload decode(FriendlyByteBuf buf) {

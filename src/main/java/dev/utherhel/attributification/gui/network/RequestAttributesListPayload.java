@@ -21,9 +21,9 @@ public record RequestAttributesListPayload() implements CustomPacketPayload {
     //? if >=1.20.5 {
     public static final Type<RequestAttributesListPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "request_attributes_list")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("request_attributes_list"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "request_attributes_list")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_attributes_list"))
         *///?}
     );
 
@@ -35,7 +35,7 @@ public record RequestAttributesListPayload() implements CustomPacketPayload {
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "request_attributes_list");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_attributes_list"));
     *///?}
 
     public static RequestAttributesListPayload decode(FriendlyByteBuf buf) {

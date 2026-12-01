@@ -18,6 +18,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.ItemAttributeModifierEvent;
 //?}
 
+import com.google.common.collect.ImmutableMultimap;
 import java.util.Collection;
 import java.util.Map;
 
@@ -30,7 +31,9 @@ public final class AttributificationForgeEvents {
         AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
         if (unifier == null) return;
 
-        for (Map.Entry<Attribute, Collection<AttributeModifier>> entry : event.getModifiers().asMap().entrySet()) {
+        // A copy: removeAttribute/addModifier below change the event's map while we walk it
+        ImmutableMultimap<Attribute, AttributeModifier> original = ImmutableMultimap.copyOf(event.getModifiers());
+        for (Map.Entry<Attribute, Collection<AttributeModifier>> entry : original.asMap().entrySet()) {
             Attribute sourceAttr = entry.getKey();
             String sourceId = AttributeUtils.getAttributeId(sourceAttr);
             if (sourceId == null || !unifier.shouldUnify(sourceId)) continue;
@@ -54,41 +57,12 @@ public final class AttributificationForgeEvents {
 
             event.removeAttribute(sourceAttr);
             for (AttributeModifier modifier : modifiers) {
-                AttributeModifier converted = convertModifier(modifier, mapping);
+                AttributeModifier converted = AttributeUtils.convertModifier(modifier, mapping);
                 event.addModifier(targetAttr, converted);
                 AttributificationLogger.info("[ItemAttributeModifierEvent] Converted " + sourceId + " -> " +
                     AttributeUtils.getAttributeId(targetAttr) + " value: " + modifier.getAmount() + " -> " + converted.getAmount());
             }
         }
-    }
-
-    private static AttributeModifier convertModifier(AttributeModifier modifier, AttributeMappingEntry mapping) {
-        AttributeModifier.Operation op = modifier.getOperation();
-        double value = modifier.getAmount();
-
-        if (op == AttributeModifier.Operation.ADDITION) {
-            value = value / mapping.getConversionEquivalence();
-        }
-
-        if (op == AttributeModifier.Operation.ADDITION) {
-            switch (mapping.getOperationConversionType()) {
-                case ADDITION_TO_MULTIPLY_BASE:
-                    op = AttributeModifier.Operation.MULTIPLY_BASE;
-                    break;
-                case ADDITION_TO_MULTIPLY_TOTAL:
-                    op = AttributeModifier.Operation.MULTIPLY_TOTAL;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        //? if forge {
-        /^return new AttributeModifier(modifier.getId(), modifier.getName(), value, op);
-        ^///?} else {
-        // 1.20.3+ has no getName(); the name is still saved with the modifier
-        return new AttributeModifier(modifier.getId(), modifier.save().getString("Name"), value, op);
-        //?}
     }
 }
 *///?}

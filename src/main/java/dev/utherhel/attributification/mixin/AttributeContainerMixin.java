@@ -1,555 +1,725 @@
 package dev.utherhel.attributification.mixin;
 
 //? if >=1.20.5 {
-import dev.utherhel.attributification.Attributifaction;
+import com.google.common.collect.Multimap;
 import dev.utherhel.attributification.AttributificationLogger;
-import dev.utherhel.attributification.AttributeUnifier;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeMapAccess;
+import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Collection;
 import java.util.Map;
+import java.util.UUID;
 import net.minecraft.core.Holder;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeMap;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Redirects source → target with caching
+ * Redirects source → target. Decisions are cached per attribute in {@link AttributeRedirects}.
  */
 @Mixin(AttributeMap.class)
-public class AttributeContainerMixin {
-    
+public class AttributeContainerMixin implements AttributeMapAccess {
+
+    @Shadow
+    @Final
+    private Map<Holder<Attribute>, AttributeInstance> attributes;
+
+    /**
+     * Above zero while this map loads saved attributes or copies another map's ({@link AttributeMapLoadMixin}):
+     * lookups then reach the real instances, and a redirected source resolves to none, so its saved record is
+     * skipped instead of overwriting the target's base value and modifiers.
+     */
     @Unique
-    private static final ThreadLocal<Boolean> isProcessing = ThreadLocal.withInitial(() -> false);
-    
-    // Cache: source -> target (or source if no mapping)
+    private int attributification$suspended;
+
+    /**
+     * Where the outermost suspension was made, when it is resumed by a RETURN hook (no MixinExtras): an
+     * exception inside skips that hook, and a lookup that no longer finds the method on its stack ends it.
+     */
     @Unique
-    private static final Map<Holder<Attribute>, Holder<Attribute>> lookupCache = new ConcurrentHashMap<>(); // the server and the client render thread look up at once in single player
-    
-    // Register cache clear callback on class load
-    static {
-        Attributifaction.registerCacheClearCallback(() -> {
-            int size = lookupCache.size();
-            lookupCache.clear();
-            AttributificationLogger.info("Cleared AttributeContainerMixin lookup cache (" + size + " entries)");
-        });
+    private Thread attributification$suspendedBy;
+
+    @Unique
+    private String attributification$suspendedIn;
+
+    @Override
+    public void attributification$suspend(String method) {
+        ModifierRedirect.clear();
+        if (attributification$suspended++ == 0) {
+            attributification$suspendedBy = Thread.currentThread();
+            attributification$suspendedIn = method;
+        }
     }
-    
+
+    @Override
+    public void attributification$resume() {
+        ModifierRedirect.clear();
+        if (attributification$suspended >= 1 && --attributification$suspended == 0) {
+            attributification$endSuspension();
+        }
+    }
+
+    @Unique
+    private void attributification$endSuspension() {
+        attributification$suspended = 0;
+        attributification$suspendedBy = null;
+        attributification$suspendedIn = null;
+    }
+
+    @Unique
+    private boolean attributification$isSuspended() {
+        if (attributification$suspended == 0) return false;
+        String method = attributification$suspendedIn;
+        if (method == null || attributification$suspendedBy != Thread.currentThread()) return true;
+        if (AttributeRedirects.onStack(AttributeMap.class, method)) return true;
+        // The suspending method threw past its RETURN hook: it is over, so is the suspension
+        attributification$endSuspension();
+        return false;
+    }
+
+    /**
+     * A pending redirect is only for the operations on the instance right after the lookup. Collecting the
+     * instances to sync or save (ClientboundUpdateAttributesPacket reads their base values) or resetting a
+     * base value is not one of them, so they see target units.
+     */
+    //? if >=1.21.6 {
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "pack", "resetBaseValue"}, at = @At("HEAD"), require = 5)
+    *///?} else if >=1.21.4 {
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save", "resetBaseValue"}, at = @At("HEAD"), require = 5)
+    *///?} else if >=1.21 {
+    @Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 4)
+    //?} else {
+    /*@Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 3)
+    *///?}
+    private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
+    }
+
     /**
      * getAttribute(source) → getAttribute(target)
      */
     @Inject(method = "getInstance", at = @At("HEAD"), cancellable = true)
     private void redirectAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<AttributeInstance> cir) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
         ModifierRedirect.clear();
-        
-        isProcessing.set(true);
+        AttributeRedirects.State state = AttributeRedirects.state(attribute);
+        AttributeRedirects.Decision decision = state.decision();
+        Object[] pastTargets = state.pastTargets();
+        if (!decision.redirects() && pastTargets.length == 0) return;
+        if (attributification$isSuspended()) {
+            if (decision.redirects()) cir.setReturnValue(null);
+            return;
+        }
+        if (!AttributeRedirects.enter(attribute)) return;
         try {
-            Holder<Attribute> target = getTargetAttribute(attribute);
-            if (target != null && target != attribute) {
-                AttributeMap self = (AttributeMap) (Object) this;
-                
+            AttributeMap self = (AttributeMap) (Object) this;
+            if (decision.redirects()) {
+                Holder<Attribute> target = decision.target();
                 // CRITICAL: Check if entity actually has the target attribute
-                if (!self.hasAttribute(target)) {
-                    String sourceId = AttributeUtils.getAttributeId(attribute);
+                if (self.hasAttribute(target)) {
+                    AttributeInstance targetInstance = self.getInstance(target);
+                    if (targetInstance != null) {
+                        if (AttributificationLogger.isInfoEnabled()) {
+                            AttributificationLogger.info("[AttributeContainer] Redirected getCustomInstance: " +
+                                decision.sourceId() + " -> " + AttributeUtils.getAttributeId(target));
+                        }
+                        AttributeRedirects.rememberTarget(state, target);
+                        ModifierRedirect.set(targetInstance, self, decision.mapping(),
+                            AttributeRedirects.lookupPartners(state, attribute, target));
+                        cir.setReturnValue(targetInstance);
+                        return;
+                    }
+                } else if (AttributificationLogger.isInfoEnabled()) {
                     String targetId = AttributeUtils.getAttributeId(target);
-                    AttributificationLogger.infoOnce("missing " + sourceId + " " + targetId, "Some entities have no attribute " +
-                        targetId + ", the target of " + sourceId + ": on them " + sourceId + " keeps its own value");
-                    return;
-                }
-                
-                AttributeInstance targetInstance = self.getInstance(target);
-                if (targetInstance != null) {
-                    AttributificationLogger.info("[AttributeContainer] Redirected getCustomInstance: " + 
-                        AttributeUtils.getAttributeId(attribute) + " -> " + AttributeUtils.getAttributeId(target));
-                    ModifierRedirect.set(targetInstance,
-                        Attributifaction.getAttributeUnifier().getMapping(AttributeUtils.getAttributeId(attribute)));
-                    cir.setReturnValue(targetInstance);
+                    AttributificationLogger.infoOnce("missing " + decision.sourceId() + " " + targetId, "Some entities have no attribute " +
+                        targetId + ", the target of " + decision.sourceId() + ": on them " + decision.sourceId() + " keeps its own value");
                 }
             }
+            if (pastTargets.length > 0) {
+                // Not redirected now, but it was before (another mapping): removals also reach the earlier targets
+                AttributeInstance own = self.getInstance(attribute);
+                if (own != null) {
+                    ModifierRedirect.set(own, self, null, AttributeRedirects.lookupPartners(state, attribute, attribute));
+                }
+                cir.setReturnValue(own);
+            }
         } finally {
-            isProcessing.remove();
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
     /**
-     * hasAttribute(source) → hasAttribute(target)
+     * hasAttribute(source) → hasAttribute(target) || hasAttribute(source)
      */
     @Inject(method = "hasAttribute", at = @At("HEAD"), cancellable = true)
     private void redirectHasAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<Boolean> cir) {
-        if (Boolean.TRUE.equals(isProcessing.get())) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            Holder<Attribute> target = getTargetAttribute(attribute);
-            if (target != null && target != attribute) {
-                AttributeMap self = (AttributeMap) (Object) this;
-                cir.setReturnValue(self.hasAttribute(target));
+            if (((AttributeMap) (Object) this).hasAttribute(decision.<Holder<Attribute>>target())) {
+                cir.setReturnValue(true);
             }
         } finally {
-            isProcessing.remove();
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
+    /**
+     * hasModifier(source, id) → the target instance holds it || vanilla (modifiers added through the source sit on the target)
+     */
+    @Inject(method = "hasModifier", at = @At("HEAD"), cancellable = true)
+    private void redirectHasModifier(
+        Holder<Attribute> attribute,
+        //? if >=1.21 {
+        ResourceLocation id,
+        //?} else {
+        /*UUID id,
+        *///?}
+        CallbackInfoReturnable<Boolean> cir
+    ) {
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended()) return;
+        AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
+        if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
+    }
+
+    /**
+     * getModifierValue(source, id) → the target's modifier converted back to source units, if the target holds it
+     */
+    @Inject(method = "getModifierValue", at = @At("HEAD"), cancellable = true)
+    private void redirectGetModifierValue(
+        Holder<Attribute> attribute,
+        //? if >=1.21 {
+        ResourceLocation id,
+        //?} else {
+        /*UUID id,
+        *///?}
+        CallbackInfoReturnable<Double> cir
+    ) {
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended()) return;
+        AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
+        AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
+        if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
+    }
+
+    /**
+     * Inverse of the modifier conversion: an amount that was divided by the conversion equivalence
+     * (ADD_VALUE, or ADD_VALUE turned into the configured multiply operation) is multiplied back.
+     * A multiply modifier that was added through the source as it was (only ADD_VALUE is converted) cannot
+     * be told from a converted one: both keep the id and the operation, and the saved copy is the same.
+     * It is multiplied back too.
+     */
+    @Unique
+    private static double modifierAmountInSourceUnits(AttributeMappingEntry mapping, AttributeModifier modifier) {
+        AttributeModifier.Operation op = modifier.operation();
+        boolean converted = switch (mapping.getOperationConversionType()) {
+            case ADDITION_TO_MULTIPLY_BASE -> op == AttributeModifier.Operation.ADD_MULTIPLIED_BASE;
+            case ADDITION_TO_MULTIPLY_TOTAL -> op == AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL;
+            default -> op == AttributeModifier.Operation.ADD_VALUE;
+        };
+        return converted ? modifier.amount() * mapping.getConversionEquivalence() : modifier.amount();
+    }
+
+    //? if >=1.21 {
+    /**
+     * removeAttributeModifiers reads the instances directly (no getInstance): modifiers of a redirected
+     * source sit on the target (and on earlier targets after a /reload), so remove their ids there too.
+     */
+    @Inject(method = "removeAttributeModifiers", at = @At("HEAD"))
+    private void removeRedirectedModifiers(Multimap<Holder<Attribute>, AttributeModifier> modifiers, CallbackInfo ci) {
+        ModifierRedirect.clear();
+        for (Map.Entry<Holder<Attribute>, Collection<AttributeModifier>> entry : modifiers.asMap().entrySet()) {
+            Object[] partners = AttributeRedirects.removalPartners(AttributeRedirects.state(entry.getKey()), entry.getKey());
+            if (partners.length == 0) continue;
+            for (AttributeModifier modifier : entry.getValue()) {
+                attributification$removeModifierFrom(partners, modifier.id(), null);
+            }
+        }
+    }
+    //?}
+
+    @Override
+    public void attributification$removeModifierFrom(Object[] partners, Object modifierId, AttributeInstance except) {
+        for (Object partner : partners) {
+            AttributeInstance instance = attributes.get(partner);
+            if (instance != null && instance != except) {
+                //? if >=1.21 {
+                instance.removeModifier((ResourceLocation) modifierId);
+                //?} else {
+                /*instance.removeModifier((UUID) modifierId);
+                *///?}
+            }
+        }
+    }
+
     /**
      * getValue(source) → getValue(target) × equivalence (if bidirectional)
      */
     @Inject(method = "getValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetValue(Holder<Attribute> attribute, CallbackInfoReturnable<Double> cir) {
-        if (Boolean.TRUE.equals(isProcessing.get())) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        AttributeMappingEntry mapping = decision.mapping();
+        // onlyVisualChange: return source value (no redirection)
+        if (mapping == null || mapping.isOnlyVisualChange()) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-            if (unifier == null) return;
-            
-            String sourceId = AttributeUtils.getAttributeId(attribute);
-            if (sourceId == null || !unifier.shouldUnify(sourceId)) return;
-            
-            AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-            if (mapping == null) return;
-            
             AttributeMap self = (AttributeMap) (Object) this;
-            
-            // onlyVisualChange: return source value (no redirection)
-            if (mapping.isOnlyVisualChange()) {
-                // Don't redirect, return as-is
-                return;
-            }
-            
+            String sourceId = decision.sourceId();
+
             // fullReplacement: return only base value (freeze source attribute)
             if (mapping.isFullReplacement()) {
                 double baseValue = self.getBaseValue(attribute);
-                AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId + 
-                    " frozen at base value " + baseValue);
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId +
+                        " frozen at base value " + baseValue);
+                }
                 cir.setReturnValue(baseValue);
                 return;
             }
-            
-            Holder<Attribute> target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
+
+            Holder<Attribute> target = decision.target();
             if (target == null || target == attribute) return;
-            
+
             // CRITICAL: Check if entity actually has the target attribute before trying to access it
             if (!self.hasAttribute(target)) {
-                AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
-                    "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
-                    sourceId + ": on them " + sourceId + " keeps its own value");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
+                        "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
+                        sourceId + ": on them " + sourceId + " keeps its own value");
+                }
                 return;
             }
-            
+
             double targetValue = self.getValue(target);
-            
+
             // unidirectional: return target value directly (no equivalence multiplication)
             if (mapping.isUnidirectional()) {
-                AttributificationLogger.info("[AttributeContainer] Unidirectional: " + sourceId + 
-                    " = " + targetValue + " (direct from " + AttributeUtils.getAttributeId(target) + ")");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[AttributeContainer] Unidirectional: " + sourceId +
+                        " = " + targetValue + " (direct from " + AttributeUtils.getAttributeId(target) + ")");
+                }
                 cir.setReturnValue(targetValue);
                 return;
             }
-            
+
             // Bidirectional: Virtual value = (target - subtract) × equivalence
-            targetValue -= mapping.getSubtractValue();
-            targetValue *= mapping.getEquivalence();
-            AttributificationLogger.info("[AttributeContainer] Virtual value: " + sourceId + 
-                " = " + targetValue + " (from " + AttributeUtils.getAttributeId(target) + ")");
-            
+            targetValue = AttributeRedirects.toSource(mapping, targetValue);
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info("[AttributeContainer] Virtual value: " + sourceId +
+                    " = " + targetValue + " (from " + AttributeUtils.getAttributeId(target) + ")");
+            }
+
             cir.setReturnValue(targetValue);
         } finally {
-            isProcessing.remove();
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
     /**
      * getBaseValue(source) → getBaseValue(target) × equivalence (if bidirectional)
      */
     @Inject(method = "getBaseValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetBaseValue(Holder<Attribute> attribute, CallbackInfoReturnable<Double> cir) {
-        if (Boolean.TRUE.equals(isProcessing.get())) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        AttributeMappingEntry mapping = decision.mapping();
+        // onlyVisualChange / fullReplacement: return the source's own base value (no conversion)
+        if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
+        Holder<Attribute> target = decision.target();
+        if (target == null || target == attribute) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-            if (unifier == null) return;
-            
-            String sourceId = AttributeUtils.getAttributeId(attribute);
-            if (sourceId == null || !unifier.shouldUnify(sourceId)) return;
-            
-            AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-            if (mapping == null) return;
-            
-            // onlyVisualChange: return source base value (no redirection)
-            if (mapping.isOnlyVisualChange()) {
-                // Don't convert, return as-is
-                return;
-            }
-            
-            // fullReplacement: return actual base value (no conversion)
-            if (mapping.isFullReplacement()) {
-                // Don't convert, return as-is
-                return;
-            }
-            
-            Holder<Attribute> target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
-            if (target == null || target == attribute) return;
-            
             AttributeMap self = (AttributeMap) (Object) this;
-            
+
             // CRITICAL: Check if entity actually has the target attribute before trying to access it
             if (!self.hasAttribute(target)) {
-                AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
-                    "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
-                    sourceId + ": on them " + sourceId + " keeps its own value");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    String sourceId = decision.sourceId();
+                    AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
+                        "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
+                        sourceId + ": on them " + sourceId + " keeps its own value");
+                }
                 return;
             }
-            
+
             double targetBaseValue = self.getBaseValue(target);
-            
+
             // unidirectional: return target base value directly (no equivalence)
             if (mapping.isUnidirectional()) {
                 cir.setReturnValue(targetBaseValue);
                 return;
             }
-            
+
             // Bidirectional: apply equivalence
-            targetBaseValue -= mapping.getSubtractValue();
-            targetBaseValue *= mapping.getEquivalence();
-            
-            cir.setReturnValue(targetBaseValue);
+            cir.setReturnValue(AttributeRedirects.toSource(mapping, targetBaseValue));
         } finally {
-            isProcessing.remove();
+            AttributeRedirects.exit(attribute);
         }
-    }
-    
-    /**
-     * Gets target attribute with caching
-     */
-    @Unique
-    private Holder<Attribute> getTargetAttribute(Holder<Attribute> attribute) {
-        // Check static lookup cache first
-        Holder<Attribute> cachedResult = lookupCache.get(attribute);
-        if (cachedResult != null) {
-            return cachedResult;
-        }
-        
-        AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-        if (unifier == null) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        String sourceId = AttributeUtils.getAttributeId(attribute);
-        if (sourceId == null || !unifier.shouldUnify(sourceId)) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-        if (mapping == null) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // onlyVisualChange: don't redirect, only rename (handled by AttributeMixin)
-        if (mapping.isOnlyVisualChange()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // fullReplacement: don't redirect, source is frozen
-        if (mapping.isFullReplacement()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // unidirectional: don't redirect for hasAttribute/getAttribute
-        // Source is NOT considered as target
-        if (mapping.isUnidirectional()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // Normal bidirectional mode: redirect to target
-        Holder<Attribute> target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
-        if (target != null && target != attribute) {
-            lookupCache.put(attribute, target);
-            return target;
-        }
-        
-        lookupCache.put(attribute, attribute);
-        return attribute;
     }
 }
 //?} else {
-/*import dev.utherhel.attributification.Attributifaction;
+/*import com.google.common.collect.Multimap;
 import dev.utherhel.attributification.AttributificationLogger;
-import dev.utherhel.attributification.AttributeUnifier;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeMapAccess;
+import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Collection;
 import java.util.Map;
+import java.util.UUID;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeMap;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /^*
- * Redirects source → target with caching
+ * Redirects source → target. Decisions are cached per attribute in {@link AttributeRedirects}.
  ^/
 @Mixin(AttributeMap.class)
-public class AttributeContainerMixin {
-    
+public class AttributeContainerMixin implements AttributeMapAccess {
+
+    @Shadow
+    @Final
+    private Map<Attribute, AttributeInstance> attributes;
+
+    /^*
+     * Above zero while this map loads saved attributes or copies another map's ({@link AttributeMapLoadMixin}):
+     * lookups then reach the real instances, and a redirected source resolves to none, so its saved record is
+     * skipped instead of overwriting the target's base value and modifiers.
+     ^/
     @Unique
-    private static final ThreadLocal<Boolean> isProcessing = ThreadLocal.withInitial(() -> false);
-    
-    // Cache: source -> target (or source if no mapping)
+    private int attributification$suspended;
+
+    /^*
+     * Where the outermost suspension was made, when it is resumed by a RETURN hook (no MixinExtras): an
+     * exception inside skips that hook, and a lookup that no longer finds the method on its stack ends it.
+     ^/
     @Unique
-    private static final Map<Attribute, Attribute> lookupCache = new ConcurrentHashMap<>(); // the server and the client render thread look up at once in single player
-    
-    // Register cache clear callback on class load
-    static {
-        Attributifaction.registerCacheClearCallback(() -> {
-            int size = lookupCache.size();
-            lookupCache.clear();
-            AttributificationLogger.info("Cleared AttributeContainerMixin lookup cache (" + size + " entries)");
-        });
+    private Thread attributification$suspendedBy;
+
+    @Unique
+    private String attributification$suspendedIn;
+
+    @Override
+    public void attributification$suspend(String method) {
+        ModifierRedirect.clear();
+        if (attributification$suspended++ == 0) {
+            attributification$suspendedBy = Thread.currentThread();
+            attributification$suspendedIn = method;
+        }
     }
-    
+
+    @Override
+    public void attributification$resume() {
+        ModifierRedirect.clear();
+        if (attributification$suspended >= 1 && --attributification$suspended == 0) {
+            attributification$endSuspension();
+        }
+    }
+
+    @Unique
+    private void attributification$endSuspension() {
+        attributification$suspended = 0;
+        attributification$suspendedBy = null;
+        attributification$suspendedIn = null;
+    }
+
+    @Unique
+    private boolean attributification$isSuspended() {
+        if (attributification$suspended == 0) return false;
+        String method = attributification$suspendedIn;
+        if (method == null || attributification$suspendedBy != Thread.currentThread()) return true;
+        if (AttributeRedirects.onStack(AttributeMap.class, method)) return true;
+        // The suspending method threw past its RETURN hook: it is over, so is the suspension
+        attributification$endSuspension();
+        return false;
+    }
+
+    /^*
+     * A pending redirect is only for the operations on the instance right after the lookup. Collecting the
+     * instances to sync or save (the attribute update packet reads their base values) is not one of them,
+     * so they see target units.
+     ^/
+    @Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"), require = 3)
+    private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
+    }
+
     /^*
      * getAttribute(source) → getAttribute(target)
      ^/
     @Inject(method = "getInstance(Lnet/minecraft/world/entity/ai/attributes/Attribute;)Lnet/minecraft/world/entity/ai/attributes/AttributeInstance;", at = @At("HEAD"), cancellable = true)
     private void redirectAttribute(Attribute attribute, CallbackInfoReturnable<AttributeInstance> cir) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
         ModifierRedirect.clear();
-        
-        isProcessing.set(true);
+        AttributeRedirects.State state = AttributeRedirects.state(attribute);
+        AttributeRedirects.Decision decision = state.decision();
+        Object[] pastTargets = state.pastTargets();
+        if (!decision.redirects() && pastTargets.length == 0) return;
+        if (attributification$isSuspended()) {
+            if (decision.redirects()) cir.setReturnValue(null);
+            return;
+        }
+        if (!AttributeRedirects.enter(attribute)) return;
         try {
-            Attribute target = getTargetAttribute(attribute);
-            if (target != null && target != attribute) {
-                AttributeMap self = (AttributeMap) (Object) this;
-                AttributeInstance targetInstance = self.getInstance(target);
-                if (targetInstance != null) {
-                    AttributificationLogger.info("[AttributeContainer] Redirected getCustomInstance: " + 
-                        AttributeUtils.getAttributeId(attribute) + " -> " + AttributeUtils.getAttributeId(target));
-                    ModifierRedirect.set(targetInstance,
-                        Attributifaction.getAttributeUnifier().getMapping(AttributeUtils.getAttributeId(attribute)));
-                    cir.setReturnValue(targetInstance);
+            AttributeMap self = (AttributeMap) (Object) this;
+            if (decision.redirects()) {
+                Attribute target = decision.target();
+                // CRITICAL: Check if entity actually has the target attribute
+                if (self.hasAttribute(target)) {
+                    AttributeInstance targetInstance = self.getInstance(target);
+                    if (targetInstance != null) {
+                        if (AttributificationLogger.isInfoEnabled()) {
+                            AttributificationLogger.info("[AttributeContainer] Redirected getCustomInstance: " +
+                                decision.sourceId() + " -> " + AttributeUtils.getAttributeId(target));
+                        }
+                        AttributeRedirects.rememberTarget(state, target);
+                        ModifierRedirect.set(targetInstance, self, decision.mapping(),
+                            AttributeRedirects.lookupPartners(state, attribute, target));
+                        cir.setReturnValue(targetInstance);
+                        return;
+                    }
+                } else if (AttributificationLogger.isInfoEnabled()) {
+                    String targetId = AttributeUtils.getAttributeId(target);
+                    AttributificationLogger.infoOnce("missing " + decision.sourceId() + " " + targetId, "Some entities have no attribute " +
+                        targetId + ", the target of " + decision.sourceId() + ": on them " + decision.sourceId() + " keeps its own value");
                 }
             }
+            if (pastTargets.length > 0) {
+                // Not redirected now, but it was before (another mapping): removals also reach the earlier targets
+                AttributeInstance own = self.getInstance(attribute);
+                if (own != null) {
+                    ModifierRedirect.set(own, self, null, AttributeRedirects.lookupPartners(state, attribute, attribute));
+                }
+                cir.setReturnValue(own);
+            }
         } finally {
-            isProcessing.set(false);
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
     /^*
-     * hasAttribute(source) → hasAttribute(target)
+     * hasAttribute(source) → hasAttribute(target) || hasAttribute(source)
      ^/
     @Inject(method = "hasAttribute(Lnet/minecraft/world/entity/ai/attributes/Attribute;)Z", at = @At("HEAD"), cancellable = true)
     private void redirectHasAttribute(Attribute attribute, CallbackInfoReturnable<Boolean> cir) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            Attribute target = getTargetAttribute(attribute);
-            if (target != null && target != attribute) {
-                AttributeMap self = (AttributeMap) (Object) this;
-                cir.setReturnValue(self.hasAttribute(target));
+            if (((AttributeMap) (Object) this).hasAttribute(decision.<Attribute>target())) {
+                cir.setReturnValue(true);
             }
         } finally {
-            isProcessing.set(false);
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
+    /^*
+     * hasModifier(source, id) → the target instance holds it || vanilla (modifiers added through the source sit on the target)
+     ^/
+    @Inject(method = "hasModifier(Lnet/minecraft/world/entity/ai/attributes/Attribute;Ljava/util/UUID;)Z", at = @At("HEAD"), cancellable = true)
+    private void redirectHasModifier(
+        Attribute attribute,
+        UUID id,
+        CallbackInfoReturnable<Boolean> cir
+    ) {
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended()) return;
+        AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
+        if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
+    }
+
+    /^*
+     * getModifierValue(source, id) → the target's modifier converted back to source units, if the target holds it
+     ^/
+    @Inject(method = "getModifierValue(Lnet/minecraft/world/entity/ai/attributes/Attribute;Ljava/util/UUID;)D", at = @At("HEAD"), cancellable = true)
+    private void redirectGetModifierValue(
+        Attribute attribute,
+        UUID id,
+        CallbackInfoReturnable<Double> cir
+    ) {
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        if (!decision.redirects() || attributification$isSuspended()) return;
+        AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
+        AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
+        if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
+    }
+
+    /^*
+     * Inverse of the modifier conversion: an amount that was divided by the conversion equivalence
+     * (ADDITION, or ADDITION turned into the configured multiply operation) is multiplied back.
+     * A multiply modifier that was added through the source as it was (only ADDITION is converted) cannot
+     * be told from a converted one: both keep the id and the operation, and the saved copy is the same.
+     * It is multiplied back too.
+     ^/
+    @Unique
+    private static double modifierAmountInSourceUnits(AttributeMappingEntry mapping, AttributeModifier modifier) {
+        AttributeModifier.Operation op = modifier.getOperation();
+        boolean converted = switch (mapping.getOperationConversionType()) {
+            case ADDITION_TO_MULTIPLY_BASE -> op == AttributeModifier.Operation.MULTIPLY_BASE;
+            case ADDITION_TO_MULTIPLY_TOTAL -> op == AttributeModifier.Operation.MULTIPLY_TOTAL;
+            default -> op == AttributeModifier.Operation.ADDITION;
+        };
+        return converted ? modifier.getAmount() * mapping.getConversionEquivalence() : modifier.getAmount();
+    }
+
+    /^*
+     * removeAttributeModifiers reads the instances directly (no getInstance): modifiers of a redirected
+     * source sit on the target (and on earlier targets after a /reload), so remove their ids there too.
+     ^/
+    @Inject(method = "removeAttributeModifiers", at = @At("HEAD"))
+    private void removeRedirectedModifiers(Multimap<Attribute, AttributeModifier> modifiers, CallbackInfo ci) {
+        ModifierRedirect.clear();
+        for (Map.Entry<Attribute, Collection<AttributeModifier>> entry : modifiers.asMap().entrySet()) {
+            Object[] partners = AttributeRedirects.removalPartners(AttributeRedirects.state(entry.getKey()), entry.getKey());
+            if (partners.length == 0) continue;
+            for (AttributeModifier modifier : entry.getValue()) {
+                attributification$removeModifierFrom(partners, modifier.getId(), null);
+            }
+        }
+    }
+
+    @Override
+    public void attributification$removeModifierFrom(Object[] partners, Object modifierId, AttributeInstance except) {
+        for (Object partner : partners) {
+            AttributeInstance instance = attributes.get(partner);
+            if (instance != null && instance != except) {
+                instance.removeModifier((UUID) modifierId);
+            }
+        }
+    }
+
     /^*
      * getValue(source) → getValue(target) × equivalence (if bidirectional)
      ^/
     @Inject(method = "getValue(Lnet/minecraft/world/entity/ai/attributes/Attribute;)D", at = @At("HEAD"), cancellable = true)
     private void redirectGetValue(Attribute attribute, CallbackInfoReturnable<Double> cir) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        AttributeMappingEntry mapping = decision.mapping();
+        // onlyVisualChange: return source value (no redirection)
+        if (mapping == null || mapping.isOnlyVisualChange()) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-            if (unifier == null) return;
-            
-            String sourceId = AttributeUtils.getAttributeId(attribute);
-            if (sourceId == null || !unifier.shouldUnify(sourceId)) return;
-            
-            AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-            if (mapping == null) return;
-            
             AttributeMap self = (AttributeMap) (Object) this;
-            
-            // onlyVisualChange: return source value (no redirection)
-            if (mapping.isOnlyVisualChange()) {
-                // Don't redirect, return as-is
-                return;
-            }
-            
+            String sourceId = decision.sourceId();
+
             // fullReplacement: return only base value (freeze source attribute)
             if (mapping.isFullReplacement()) {
                 double baseValue = self.getBaseValue(attribute);
-                AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId + 
-                    " frozen at base value " + baseValue);
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[AttributeContainer] Full replacement: " + sourceId +
+                        " frozen at base value " + baseValue);
+                }
                 cir.setReturnValue(baseValue);
                 return;
             }
-            
-            Attribute target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
+
+            Attribute target = decision.target();
             if (target == null || target == attribute) return;
-            // Entities without the target attribute keep the source value (vanilla would throw)
-            if (!self.hasAttribute(target)) return;
-            
+
+            // CRITICAL: Check if entity actually has the target attribute before trying to access it
+            if (!self.hasAttribute(target)) {
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
+                        "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
+                        sourceId + ": on them " + sourceId + " keeps its own value");
+                }
+                return;
+            }
+
             double targetValue = self.getValue(target);
-            
+
             // unidirectional: return target value directly (no equivalence multiplication)
             if (mapping.isUnidirectional()) {
-                AttributificationLogger.info("[AttributeContainer] Unidirectional: " + sourceId + 
-                    " = " + targetValue + " (direct from " + AttributeUtils.getAttributeId(target) + ")");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[AttributeContainer] Unidirectional: " + sourceId +
+                        " = " + targetValue + " (direct from " + AttributeUtils.getAttributeId(target) + ")");
+                }
                 cir.setReturnValue(targetValue);
                 return;
             }
-            
+
             // Bidirectional: Virtual value = (target - subtract) × equivalence
-            targetValue -= mapping.getSubtractValue();
-            targetValue *= mapping.getEquivalence();
-            AttributificationLogger.info("[AttributeContainer] Virtual value: " + sourceId + 
-                " = " + targetValue + " (from " + AttributeUtils.getAttributeId(target) + ")");
-            
+            targetValue = AttributeRedirects.toSource(mapping, targetValue);
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info("[AttributeContainer] Virtual value: " + sourceId +
+                    " = " + targetValue + " (from " + AttributeUtils.getAttributeId(target) + ")");
+            }
+
             cir.setReturnValue(targetValue);
         } finally {
-            isProcessing.set(false);
+            AttributeRedirects.exit(attribute);
         }
     }
-    
+
     /^*
      * getBaseValue(source) → getBaseValue(target) × equivalence (if bidirectional)
      ^/
     @Inject(method = "getBaseValue", at = @At("HEAD"), cancellable = true)
     private void redirectGetBaseValue(Attribute attribute, CallbackInfoReturnable<Double> cir) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
-        
-        isProcessing.set(true);
+        ModifierRedirect.clear();
+        AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+        AttributeMappingEntry mapping = decision.mapping();
+        // onlyVisualChange / fullReplacement: return the source's own base value (no conversion)
+        if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
+        Attribute target = decision.target();
+        if (target == null || target == attribute) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
-            AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-            if (unifier == null) return;
-            
-            String sourceId = AttributeUtils.getAttributeId(attribute);
-            if (sourceId == null || !unifier.shouldUnify(sourceId)) return;
-            
-            AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-            if (mapping == null) return;
-            
-            // onlyVisualChange: return source base value (no redirection)
-            if (mapping.isOnlyVisualChange()) {
-                // Don't convert, return as-is
-                return;
-            }
-            
-            // fullReplacement: return actual base value (no conversion)
-            if (mapping.isFullReplacement()) {
-                // Don't convert, return as-is
-                return;
-            }
-            
-            Attribute target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
-            if (target == null || target == attribute) return;
-            
             AttributeMap self = (AttributeMap) (Object) this;
-            if (!self.hasAttribute(target)) return;
+
+            // CRITICAL: Check if entity actually has the target attribute before trying to access it
+            if (!self.hasAttribute(target)) {
+                if (AttributificationLogger.isInfoEnabled()) {
+                    String sourceId = decision.sourceId();
+                    AttributificationLogger.infoOnce("missing " + sourceId + " " + AttributeUtils.getAttributeId(target),
+                        "Some entities have no attribute " + AttributeUtils.getAttributeId(target) + ", the target of " +
+                        sourceId + ": on them " + sourceId + " keeps its own value");
+                }
+                return;
+            }
+
             double targetBaseValue = self.getBaseValue(target);
-            
+
             // unidirectional: return target base value directly (no equivalence)
             if (mapping.isUnidirectional()) {
                 cir.setReturnValue(targetBaseValue);
                 return;
             }
-            
+
             // Bidirectional: apply equivalence
-            targetBaseValue -= mapping.getSubtractValue();
-            targetBaseValue *= mapping.getEquivalence();
-            
-            cir.setReturnValue(targetBaseValue);
+            cir.setReturnValue(AttributeRedirects.toSource(mapping, targetBaseValue));
         } finally {
-            isProcessing.set(false);
+            AttributeRedirects.exit(attribute);
         }
-    }
-    
-    /^*
-     * Gets target attribute with caching
-     ^/
-    @Unique
-    private Attribute getTargetAttribute(Attribute attribute) {
-        // Check static lookup cache first
-        Attribute cachedResult = lookupCache.get(attribute);
-        if (cachedResult != null) {
-            return cachedResult;
-        }
-        
-        AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-        if (unifier == null) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        String sourceId = AttributeUtils.getAttributeId(attribute);
-        if (sourceId == null || !unifier.shouldUnify(sourceId)) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-        if (mapping == null) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // onlyVisualChange: don't redirect, only rename (handled by AttributeMixin)
-        if (mapping.isOnlyVisualChange()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // fullReplacement: don't redirect, source is frozen
-        if (mapping.isFullReplacement()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // unidirectional: don't redirect for hasAttribute/getAttribute
-        // Source is NOT considered as target
-        if (mapping.isUnidirectional()) {
-            lookupCache.put(attribute, attribute);
-            return attribute;
-        }
-        
-        // Normal bidirectional mode: redirect to target
-        Attribute target = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
-        if (target != null && target != attribute) {
-            lookupCache.put(attribute, target);
-            return target;
-        }
-        
-        lookupCache.put(attribute, attribute);
-        return attribute;
     }
 }
 *///?}

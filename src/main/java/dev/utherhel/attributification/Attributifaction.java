@@ -2,19 +2,23 @@ package dev.utherhel.attributification;
 
 import dev.utherhel.attributification.config.AttributificationConfig;
 import dev.utherhel.attributification.config.DefaultAttributificationConfig;
-import java.util.ArrayList;
-import java.util.List;
+import dev.utherhel.attributification.util.AttributeUtils;
 
 public final class Attributifaction {
 
     public static final String MOD_ID = "attributification";
     private static volatile AttributeUnifier attributeUnifier;
-    private static AttributificationConfig config;
-    private static boolean isFabric = false;
-    private static volatile long attributeUnifierVersion = 0; // Incremented on each reload
+    private static volatile AttributificationConfig config;
+    private static volatile boolean isFabric = false;
 
-    // List of cache clear callbacks to call when config reloads
-    private static final List<Runnable> cacheClearCallbacks = new ArrayList<>();
+    /**
+     * Incremented after every replacement of {@link #attributeUnifier}, once the new unifier is published.
+     * Only written under {@link #RELOAD_LOCK}; read without locking.
+     */
+    private static volatile long attributeUnifierVersion = 0;
+
+    /** Serializes init/reload: the server thread and the client thread can both reload in single player. */
+    private static final Object RELOAD_LOCK = new Object();
 
     private Attributifaction() {
         // Private constructor to hide implicit one
@@ -30,29 +34,27 @@ public final class Attributifaction {
         // Detect platform
         //? if fabric {
         isFabric = true;
-        //?} else {
+        String platform = "Fabric";
+        //?} else if forge {
         /*isFabric = false;
+        String platform = "Forge";
+        *///?} else {
+        /*isFabric = false;
+        String platform = "NeoForge";
         *///?}
-        AttributificationLogger.info(
-            "Running on platform: " + (isFabric ? "Fabric" : "NeoForge")
-        );
+        AttributificationLogger.info("Running on platform: " + platform);
 
-        // Use the provided platform config
-        config = platformConfig;
+        synchronized (RELOAD_LOCK) {
+            // Use the provided platform config
+            config = platformConfig;
+            publishUnifier(new AttributeUnifier(platformConfig));
+        }
 
-        attributeUnifier = new AttributeUnifier(config);
-        attributeUnifierVersion++; // Increment version to invalidate all caches
-
-        // Register cache clear callback
-        registerCacheClearCallback(() -> {
+        if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info(
-                "AttributeUnifier version incremented, caches will be invalidated"
+                "Loaded " + platformConfig.getMappings().size() + " attribute mappings"
             );
-        });
-
-        AttributificationLogger.info(
-            "Loaded " + config.getMappings().size() + " attribute mappings"
-        );
+        }
     }
 
     /**
@@ -64,41 +66,41 @@ public final class Attributifaction {
     }
 
     /**
-     * Registers a callback to clear cache when config is reloaded.
-     * Called from mixins to register their cache clearing methods.
-     */
-    public static void registerCacheClearCallback(Runnable callback) {
-        cacheClearCallbacks.add(callback);
-    }
-
-    /**
      * Reloads the AttributeUnifier with current config.
      * Called when datapacks or config are reloaded.
      */
     public static void reloadAttributeUnifier() {
-        // Clear all registered caches
-        for (Runnable callback : cacheClearCallbacks) {
-            try {
-                callback.run();
-            } catch (Exception e) {
-                AttributificationLogger.warn(
-                    "Failed to clear cache: " + e.getMessage()
-                );
-            }
+        AttributificationConfig current;
+        synchronized (RELOAD_LOCK) {
+            current = config;
+            // Recreate unifier with new config, publish it, then invalidate the caches
+            publishUnifier(new AttributeUnifier(current));
         }
 
-        // Clear AttributeUtils caches
-        dev.utherhel.attributification.util.AttributeUtils.clearCaches();
-
-        // Recreate unifier with new config
-        attributeUnifier = new AttributeUnifier(config);
-        attributeUnifierVersion++; // Increment version to invalidate all caches
-
-        AttributificationLogger.info(
-            "Reloaded " + config.getMappings().size() + " attribute mappings"
-        );
+        if (AttributificationLogger.isInfoEnabled()) {
+            AttributificationLogger.info(
+                "Applied " + current.getMappings().size() + " attribute mappings (reload #" +
+                    attributeUnifierVersion + ")"
+            );
+        }
     }
 
+    /**
+     * Publishes the new unifier first, then bumps the version, then clears the caches: a reader on another
+     * thread (the render thread in single player) that refills a cache after it was cleared already uses the
+     * new unifier. Must be called under {@link #RELOAD_LOCK}.
+     */
+    private static void publishUnifier(AttributeUnifier unifier) {
+        attributeUnifier = unifier;
+        attributeUnifierVersion++;
+
+        AttributeUtils.clearCaches();
+    }
+
+    /**
+     * A monotonic counter, incremented on every replacement of the {@link AttributeUnifier} (init and each
+     * reload), after the new unifier is visible through {@link #getAttributeUnifier()}.
+     */
     public static long getAttributeUnifierVersion() {
         return attributeUnifierVersion;
     }

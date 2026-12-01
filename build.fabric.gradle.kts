@@ -25,6 +25,9 @@ val compatibleVersions: List<String> = sc.properties.rawOrNull("mod", "mc_releas
 // 1.21.9+ data packs use min_format/max_format; the loaders do not need pack.mcmeta in a mod jar
 val hasPackMcmeta: Boolean = sc.current.parsed < "1.21.9"
 
+// mod.pack_supported (e.g. "[80, 81]") becomes a supported_formats entry of pack.mcmeta; "" adds nothing
+fun packSupported(range: String): String = if (range.isBlank()) "" else ",\n    \"supported_formats\": $range"
+
 loom {
     fabricModJsonPath = rootProject.file("src/main/resources/fabric.mod.json") // Useful for interface injection
 
@@ -95,8 +98,10 @@ tasks {
             register("minecraft", "mod.mc_compat")
             register("loader", "mod.loader_compat")
             if (hasPackMcmeta) register("pack_format", "mod.pack_format")
+            if (hasPackMcmeta) put("pack_supported", packSupported(sc.properties["mod.pack_supported"]))
             put("java", requiredJava.majorVersion)
         }
+        inputs.property("pack_supported", props["pack_supported"].orEmpty())
         inputs.property("java", requiredJava.majorVersion)
 
         filesMatching(listOf("fabric.mod.json", "pack.mcmeta")) { expand(props) }
@@ -123,8 +128,10 @@ publishMods {
     val publishCf: Boolean = sc.properties.getAs("publish.curseforge")
     val releaseToken: String? = env.fetchOrNull("GITHUB_TOKEN")
     val publishRelease: Boolean = sc.properties.getAs("publish.github")
+    // publish.dry_run is on in the repository; -Ppublish.real=true makes a real run (see stonecutter.properties.toml)
+    val realRun: Boolean = providers.gradleProperty("publish.real").orNull == "true"
 
-    dryRun = sc.properties.getAs<Boolean>("publish.dry_run")
+    dryRun = (!realRun && sc.properties.getAs<Boolean>("publish.dry_run"))
         || (publishMr && modrinthToken == null)
         || (publishCf && curseforgeToken == null)
         || (publishRelease && releaseToken == null)
@@ -138,6 +145,12 @@ publishMods {
     if (publishMr) modrinth {
         projectId = sc.properties["publish.modrinth_id"]
         accessToken = modrinthToken
+        // Project page = README.md, written once per publish (by publish.modrinth_description_variant only);
+        // the version changelog = CHANGELOG-latest.md, sent with every version
+        val descriptionVariant: String = sc.properties["publish.modrinth_description_variant"]
+        if (project.name == descriptionVariant) {
+            projectDescription = providers.fileContents(rootProject.layout.projectDirectory.file("README.md")).asText
+        }
         minecraftVersions.addAll(compatibleVersions)
         requires("fabric-api")
     }

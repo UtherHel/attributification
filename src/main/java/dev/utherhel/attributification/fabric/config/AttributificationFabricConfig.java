@@ -18,6 +18,7 @@ import net.fabricmc.loader.api.FabricLoader;
  * Fabric-specific configuration that reads/writes {@code config/attributification.json}.
  * <p>
  * Only stores {@code debug.logLevel}. Attribute mappings are loaded from datapacks.
+ * The file is read at startup and again on every datapack reload ({@code /reload}).
  */
 public class AttributificationFabricConfig implements AttributificationConfig {
 
@@ -34,6 +35,7 @@ public class AttributificationFabricConfig implements AttributificationConfig {
 
     /**
      * Loads the config from the JSON file, or creates defaults if the file doesn't exist.
+     * A file that cannot be read keeps the level that is currently in use.
      */
     public void load() {
         if (Files.exists(CONFIG_PATH)) {
@@ -42,9 +44,14 @@ public class AttributificationFabricConfig implements AttributificationConfig {
                     CONFIG_PATH,
                     StandardCharsets.UTF_8
                 );
+                if (content.startsWith("\uFEFF")) {
+                    content = content.substring(1);
+                }
                 JsonObject root = JsonParser.parseString(
                     content
                 ).getAsJsonObject();
+                // a level removed from the file goes back to the default
+                this.logLevel = LogLevel.WARNINGS;
                 if (root.has("debug")) {
                     JsonObject debug = root.getAsJsonObject("debug");
                     if (debug.has("logLevel")) {
@@ -53,9 +60,9 @@ public class AttributificationFabricConfig implements AttributificationConfig {
                             this.logLevel = LogLevel.valueOf(levelStr.trim().toUpperCase(java.util.Locale.ROOT));
                         } catch (IllegalArgumentException e) {
                             AttributificationLogger.warn(
-                                "Unknown logLevel '" +
+                                "Unknown debug.logLevel '" +
                                     levelStr +
-                                    "' (use NONE, ERRORS, WARNINGS or ALL), using WARNINGS"
+                                    "' in " + CONFIG_PATH + ": use NONE, ERRORS, WARNINGS or ALL. Using WARNINGS for now"
                             );
                             this.logLevel = LogLevel.WARNINGS;
                         }
@@ -66,12 +73,13 @@ public class AttributificationFabricConfig implements AttributificationConfig {
                 );
             } catch (Exception e) {
                 AttributificationLogger.error(
-                    "Failed to load config from " +
+                    "Could not read the config " +
                         CONFIG_PATH +
-                        ": " +
-                        e.getMessage()
+                        " (" +
+                        AttributificationLogger.reason(e) +
+                        "): fix the JSON, or delete the file to recreate it"
                 );
-                AttributificationLogger.info("Using default config values");
+                AttributificationLogger.info("Keeping log level " + logLevel);
             }
         } else {
             AttributificationLogger.info(
@@ -96,10 +104,10 @@ public class AttributificationFabricConfig implements AttributificationConfig {
             AttributificationLogger.info("Saved config to " + CONFIG_PATH);
         } catch (IOException e) {
             AttributificationLogger.error(
-                "Failed to save config to " +
+                "Could not save the config " +
                     CONFIG_PATH +
                     ": " +
-                    e.getMessage()
+                    AttributificationLogger.reason(e)
             );
         }
     }
@@ -107,11 +115,6 @@ public class AttributificationFabricConfig implements AttributificationConfig {
     @Override
     public LogLevel getPlatformLogLevel() {
         return logLevel;
-    }
-
-    public void setLogLevel(LogLevel logLevel) {
-        this.logLevel = logLevel;
-        save();
     }
 }
 //?}

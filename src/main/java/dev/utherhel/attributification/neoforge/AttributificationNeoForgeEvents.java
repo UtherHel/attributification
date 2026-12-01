@@ -90,7 +90,7 @@ public final class AttributificationNeoForgeEvents {
             }
 
             // Convert modifier value and operation
-            AttributeModifier convertedModifier = convertModifier(
+            AttributeModifier convertedModifier = AttributeUtils.convertModifier(
                 modifier,
                 mapping
             );
@@ -129,43 +129,6 @@ public final class AttributificationNeoForgeEvents {
             event.addModifier(conv.targetAttribute(), conv.convertedModifier());
             ^///?}
         }
-    }
-
-    /^*
-     * Converts a modifier value and operation according to mapping settings.
-     ^/
-    private static AttributeModifier convertModifier(
-        AttributeModifier modifier,
-        AttributeMappingEntry mapping
-    ) {
-        AttributeModifier.Operation op = modifier.operation();
-        double value = modifier.amount();
-
-        // Convert value (only for ADD_VALUE)
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            value = value / mapping.getConversionEquivalence();
-        }
-
-        // Convert operation
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            switch (mapping.getOperationConversionType()) {
-                case ADDITION_TO_MULTIPLY_BASE:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_BASE;
-                    break;
-                case ADDITION_TO_MULTIPLY_TOTAL:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL;
-                    break;
-                case DEFAULT:
-                default:
-                    break;
-            }
-        }
-
-        //? if >=1.21 {
-        return new AttributeModifier(modifier.id(), value, op);
-        //?} else {
-        /^return new AttributeModifier(modifier.id(), modifier.name(), value, op);
-        ^///?}
     }
 
     /^*
