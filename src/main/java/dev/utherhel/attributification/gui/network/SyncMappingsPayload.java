@@ -26,9 +26,9 @@ public record SyncMappingsPayload(String token, String jsonContent) implements C
     //? if >=1.20.5 {
     public static final Type<SyncMappingsPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "sync_mappings")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("sync_mappings"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "sync_mappings")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("sync_mappings"))
         *///?}
     );
 
@@ -40,7 +40,7 @@ public record SyncMappingsPayload(String token, String jsonContent) implements C
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "sync_mappings");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("sync_mappings"));
     *///?}
 
     public static SyncMappingsPayload decode(FriendlyByteBuf buf) {

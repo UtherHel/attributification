@@ -25,9 +25,9 @@ public record AttributesListPayload(List<String> attributes) implements CustomPa
     //? if >=1.20.5 {
     public static final Type<AttributesListPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "attributes_list")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("attributes_list"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "attributes_list")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("attributes_list"))
         *///?}
     );
 
@@ -39,14 +39,14 @@ public record AttributesListPayload(List<String> attributes) implements CustomPa
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "attributes_list");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("attributes_list"));
     *///?}
 
     public static AttributesListPayload decode(FriendlyByteBuf buf) {
-        int size = buf.readVarInt();
+        int size = MappingProtocol.checkedListSize(buf.readVarInt(), buf.readableBytes());
         List<String> attrs = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            attrs.add(buf.readUtf());
+            attrs.add(buf.readUtf(MappingProtocol.MAX_ID_LENGTH));
         }
         return new AttributesListPayload(attrs);
     }

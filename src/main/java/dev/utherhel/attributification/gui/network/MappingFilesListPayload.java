@@ -24,9 +24,9 @@ public record MappingFilesListPayload(List<MappingFileEntry> files) implements C
     //? if >=1.20.5 {
     public static final Type<MappingFilesListPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "mapping_files_list")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("mapping_files_list"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "mapping_files_list")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("mapping_files_list"))
         *///?}
     );
 
@@ -38,14 +38,14 @@ public record MappingFilesListPayload(List<MappingFileEntry> files) implements C
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "mapping_files_list");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("mapping_files_list"));
     *///?}
 
     public static MappingFilesListPayload decode(FriendlyByteBuf buf) {
-        int size = buf.readVarInt();
+        int size = MappingProtocol.checkedListSize(buf.readVarInt(), buf.readableBytes());
         List<MappingFileEntry> files = new ArrayList<>(size);
         for (int i = 0; i < size; i++) {
-            files.add(new MappingFileEntry(buf.readUtf(), buf.readBoolean()));
+            files.add(new MappingFileEntry(buf.readUtf(MappingProtocol.MAX_ID_LENGTH), buf.readBoolean()));
         }
         return new MappingFilesListPayload(files);
     }

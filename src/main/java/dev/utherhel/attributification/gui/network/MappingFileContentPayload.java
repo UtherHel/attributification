@@ -23,9 +23,9 @@ public record MappingFileContentPayload(String fileName, String jsonContent) imp
     //? if >=1.20.5 {
     public static final Type<MappingFileContentPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "mapping_file_content")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("mapping_file_content"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "mapping_file_content")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("mapping_file_content"))
         *///?}
     );
 
@@ -37,11 +37,11 @@ public record MappingFileContentPayload(String fileName, String jsonContent) imp
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "mapping_file_content");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("mapping_file_content"));
     *///?}
 
     public static MappingFileContentPayload decode(FriendlyByteBuf buf) {
-        return new MappingFileContentPayload(buf.readUtf(), JsonText.read(buf));
+        return new MappingFileContentPayload(buf.readUtf(MappingProtocol.MAX_ID_LENGTH), JsonText.read(buf));
     }
 
     public void encode(FriendlyByteBuf buf) {
