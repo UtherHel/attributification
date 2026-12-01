@@ -43,6 +43,11 @@ final class Scenarios {
     private static final String ZOMBIE_R = "mt_attr_zombie_r";
     private static final String ZOMBIE_FR = "mt_attr_zombie_fr";
     private static final String ZOMBIE_M = "mt_attr_zombie_m";
+    private static final String ZOMBIE_C = "mt_attr_zombie_c";
+    /** The target of the missing_target mappings: an id no mod registers, so no target can be created. */
+    private static final String UNREGISTERED = "mt_missing:no_such_attribute";
+    /** The target of the create_target mappings: registered, and a zombie has none. */
+    private static final String FLYING_SPEED = TestCompat.id(TestCompat.attr(Attributes.FLYING_SPEED));
 
     /** max_health of the full_replacement_direct zombie before any armor modifier was added. */
     private static double fullReplacementHealth;
@@ -202,6 +207,7 @@ final class Scenarios {
         LegacyTomlScene.server(s);
         fullReplacementDirect(s);
         missingTarget(s);
+        createTarget(s);
     }
 
     /**
@@ -257,11 +263,13 @@ final class Scenarios {
     }
 
     /**
-     * Issue #1 ("Can't find attribute"): a mapping whose target the entity does not have. Reading the source must
-     * not throw and must give the source's own value. The test datapack has no such mapping, so each check publishes
-     * one on top of the loaded mappings and restores them before it returns ({@link #withExtraMapping}):
-     * attack_damage -> flying_speed. A zombie has attack_damage (its datapack mapping is a dropped cycle, so it is
-     * free) and no flying_speed in every version 1.20.1 - 26.x. Base 5 + a +2 modifier: the source reads 7, base 5.
+     * Issue #1 ("Can't find attribute"), the fallback kept from 2.1.1: a mapping whose target cannot be created on
+     * the entity (here it is not registered at all) leaves the source a plain attribute. Reading the source must not
+     * throw and must give the source's own value. The test datapack has no such mapping, so each check publishes one
+     * on top of the loaded mappings and restores them before it returns ({@link #withExtraMapping}):
+     * attack_damage -> mt_missing:no_such_attribute. A zombie has attack_damage (its datapack mapping is a dropped
+     * cycle, so it is free) in every version 1.20.1 - 26.x. Base 5 + a +2 modifier: the source reads 7, base 5.
+     * A target that is registered but missing on the entity is created instead ({@link #createTarget}).
      */
     static void missingTarget(Script<MinecraftServer> s) {
         if (s.scene("missing_target")) {
@@ -275,6 +283,7 @@ final class Scenarios {
                 .check("own_value_before", srv -> missingTargetOwn(srv, "before the mapping"))
                 .check("bidirectional_reads_own", srv -> missingTargetReads(srv, "bidirectional"))
                 .check("unidirectional_reads_own", srv -> missingTargetReads(srv, "unidirectional"))
+                .check("full_replacement_reads_own", srv -> missingTargetReads(srv, "fullReplacement"))
                 .check("mappings_restored", srv -> {
                     AttributeUnifier u = Attributifaction.getAttributeUnifier();
                     String source = TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE));
@@ -293,16 +302,13 @@ final class Scenarios {
         return r != null ? r : near("attack_damage value " + when + " (5 + 2)", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 7);
     }
 
-    /** Reads the source of attack_damage -> flying_speed (in this mode) on the missing_target zombie. */
+    /** Reads the source of attack_damage -> an unregistered attribute (in this mode) on the missing_target zombie. */
     static String missingTargetReads(MinecraftServer srv, String mode) {
         String source = TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE));
-        String target = TestCompat.id(TestCompat.attr(Attributes.FLYING_SPEED));
+        String target = UNREGISTERED;
         CompiledMapping m = new CompiledMapping(List.of(source), List.of(target), List.of(), 1.0, 0.0, mode, 0.0, "DEFAULT");
         return withExtraMapping(m.toEntry(), () -> {
-            AttributeUnifier u = Attributifaction.getAttributeUnifier();
-            if (u == null || !u.shouldUnify(source)) return "the " + mode + " mapping " + source + " -> " + target + " was not published";
             LivingEntity z = Probe.living(srv, ZOMBIE_M);
-            if (z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "the zombie has " + target + "; the scene needs a target it lacks";
             if (!z.getAttributes().hasAttribute(Attributes.ATTACK_DAMAGE)) return mode + ": hasAttribute(" + source + ") is false";
             if (z.getAttribute(Attributes.ATTACK_DAMAGE) == null) return mode + ": getAttribute(" + source + ") is null";
             double value;
@@ -315,6 +321,125 @@ final class Scenarios {
             }
             String r = near(mode + ": " + source + " value with no " + target + " (own 5 + 2)", value, 7);
             return r != null ? r : near(mode + ": " + source + " base with no " + target + " (own 5)", base, 5);
+        });
+    }
+
+    /**
+     * 2.1.2: an entity that has the source of a mapping but not its (registered) target gets the target, created
+     * on the first lookup of either; one without the source gets nothing, and onlyVisualChange creates nothing.
+     * Each check publishes attack_damage -> flying_speed on top of the loaded mappings ({@link #withExtraMapping};
+     * equivalence 0.5, subtract 10, conversionEquivalence 0 = the equivalence) on a fresh zombie with attack_damage
+     * base 5 and no flying_speed (in every version 1.20.1 - 26.x). The source must keep reading 5: bidirectional
+     * and fullReplacement create the target with base 5 / 0.5 + 10 = 20, unidirectional (reads the target as it
+     * is) with base 5. A +2 source modifier goes to the target as +2 / 0.5 = +4.
+     */
+    static void createTarget(Script<MinecraftServer> s) {
+        if (!s.scene("create_target")) return;
+        s.check("bidirectional_creates_target", srv -> createdTarget(srv, "bidirectional", 20))
+            .check("unidirectional_creates_target", srv -> createdTarget(srv, "unidirectional", 5))
+            .check("full_replacement_creates_target", srv -> createdTarget(srv, "fullReplacement", 20))
+            .check("bidirectional_modifier_to_created", srv -> createdTargetModifier(srv, "bidirectional", 7))
+            .check("full_replacement_modifier_to_created", srv -> createdTargetModifier(srv, "fullReplacement", 5))
+            .check("created_target_save_load", srv -> {
+                LivingEntity z = createZombie(srv, "");
+                return withExtraMapping(createMapping("bidirectional"), () -> {
+                    if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "flying_speed was not created";
+                    net.minecraft.world.entity.ai.attributes.AttributeInstance t = z.getAttribute(Attributes.FLYING_SPEED);
+                    t.setBaseValue(26);
+                    t.addPermanentModifier(TestCompat.modifier("ct_perm", 3, false));
+                    Probe.cmd(srv, "data merge entity @e[tag=" + ZOMBIE_C + ",limit=1] {Air:299s}");
+                    LivingEntity again = Probe.living(srv, ZOMBIE_C);
+                    String r = near("flying_speed base after a save/load round trip", again.getAttributeBaseValue(Attributes.FLYING_SPEED), 26);
+                    if (r != null) return r;
+                    r = near("flying_speed value (26 + its permanent +3) after the round trip", again.getAttributeValue(Attributes.FLYING_SPEED), 29);
+                    return r != null ? r : near("attack_damage = (29 - 10) x 0.5 after the round trip",
+                        again.getAttributeValue(Attributes.ATTACK_DAMAGE), 9.5);
+                });
+            })
+            .check("saved_target_loads_into_created", srv -> withExtraMapping(createMapping("bidirectional"), () -> {
+                // a fresh entity loading a saved flying_speed: the target must exist before its record is read
+                LivingEntity z = createZombie(srv, "," + TestCompat.attributesNbt(FLYING_SPEED, 26));
+                if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "the summoned zombie has no flying_speed";
+                String r = near("flying_speed base loaded from the summon NBT", z.getAttributeBaseValue(Attributes.FLYING_SPEED), 26);
+                return r != null ? r : near("attack_damage = (26 - 10) x 0.5 after the load", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 8);
+            }))
+            .check("no_source_no_target", srv -> {
+                LivingEntity z = createZombie(srv, "");
+                if (z.getAttributes().hasAttribute(Attributes.LUCK)) return "the zombie has luck; the check needs a source it lacks";
+                String source = TestCompat.id(TestCompat.attr(Attributes.LUCK));
+                CompiledMapping m = new CompiledMapping(List.of(source), List.of(FLYING_SPEED), List.of(), 0.5, 0.0, "bidirectional", 10.0, "DEFAULT");
+                return withExtraMapping(m.toEntry(), () -> {
+                    z.getAttributes().hasAttribute(Attributes.LUCK);
+                    z.getAttribute(Attributes.LUCK);
+                    if (z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "a zombie without luck got flying_speed";
+                    return z.getAttributes().hasAttribute(Attributes.LUCK) ? "a zombie without luck or flying_speed reports luck" : null;
+                });
+            })
+            .check("visual_only_creates_nothing", srv -> {
+                LivingEntity z = createZombie(srv, "");
+                return withExtraMapping(createMapping("onlyVisualChange"), () -> {
+                    String r = near("attack_damage (onlyVisualChange keeps its own 5)", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 5);
+                    if (r != null) return r;
+                    z.getAttribute(Attributes.ATTACK_DAMAGE);
+                    return z.getAttributes().hasAttribute(Attributes.FLYING_SPEED) ? "onlyVisualChange created flying_speed" : null;
+                });
+            })
+            .check("no_mapping_drops_saved_target", srv -> {
+                // without the mapping a saved flying_speed record is dropped as vanilla does
+                LivingEntity z = createZombie(srv, "," + TestCompat.attributesNbt(FLYING_SPEED, 26));
+                return z.getAttributes().hasAttribute(Attributes.FLYING_SPEED) ? "a zombie loaded flying_speed with no mapping to create it" : null;
+            })
+            .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_C + "]"));
+    }
+
+    /** attack_damage -> flying_speed in this mode: equivalence 0.5, subtract 10, conversionEquivalence 0 (= 0.5). */
+    static AttributeMappingEntry createMapping(String mode) {
+        String source = TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE));
+        return new CompiledMapping(List.of(source), List.of(FLYING_SPEED), List.of(), 0.5, 0.0, mode, 10.0, "DEFAULT").toEntry();
+    }
+
+    /**
+     * A fresh create_target zombie (extra SNBT after its tags). Its attack_damage base is set to 5 only when the
+     * scene's mapping is not published yet, so the base is the zombie's own, not written through a mapping.
+     */
+    static LivingEntity createZombie(MinecraftServer srv, String extraNbt) {
+        Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_C + "]",
+            "summon minecraft:zombie 6 -60 4 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:[\"" + ZOMBIE_C + "\"]" + extraNbt + "}");
+        LivingEntity z = Probe.living(srv, ZOMBIE_C);
+        if (!createMappingPublished()) z.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(5);
+        return z;
+    }
+
+    /** Whether the scene's attack_damage mapping is published right now. */
+    static boolean createMappingPublished() {
+        AttributeUnifier u = Attributifaction.getAttributeUnifier();
+        return u != null && u.shouldUnify(TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE)));
+    }
+
+    /** Creates the target in this mode and checks the source still reads 5 and the target got this base. */
+    static String createdTarget(MinecraftServer srv, String mode, double targetBase) {
+        LivingEntity z = createZombie(srv, "");
+        if (z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "the zombie has flying_speed; the scene needs a target it lacks";
+        return withExtraMapping(createMapping(mode), () -> {
+            if (!createMappingPublished()) return "the " + mode + " mapping attack_damage -> flying_speed was not published";
+            String r = near(mode + ": attack_damage value when flying_speed is created", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 5);
+            if (r != null) return r;
+            if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return mode + ": no flying_speed after reading attack_damage";
+            r = near(mode + ": attack_damage value after the creation", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 5);
+            if (r != null) return r;
+            r = near(mode + ": attack_damage base after the creation", z.getAttributeBaseValue(Attributes.ATTACK_DAMAGE), 5);
+            return r != null ? r : near(mode + ": created flying_speed base", z.getAttributeBaseValue(Attributes.FLYING_SPEED), targetBase);
+        });
+    }
+
+    /** Adds +2 through getAttribute(source): the created target gets +4 (base 20 -> 24), the source reads {@code sourceValue}. */
+    static String createdTargetModifier(MinecraftServer srv, String mode, double sourceValue) {
+        LivingEntity z = createZombie(srv, "");
+        return withExtraMapping(createMapping(mode), () -> {
+            z.getAttribute(Attributes.ATTACK_DAMAGE).addTransientModifier(TestCompat.modifier("ct_mod", 2, false));
+            if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return mode + ": no flying_speed after getAttribute(attack_damage)";
+            String r = near(mode + ": flying_speed after +2 attack_damage (20 + 2 / 0.5)", z.getAttributeValue(Attributes.FLYING_SPEED), 24);
+            return r != null ? r : near(mode + ": attack_damage after the modifier", z.getAttributeValue(Attributes.ATTACK_DAMAGE), sourceValue);
         });
     }
 
