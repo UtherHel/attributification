@@ -2,7 +2,7 @@
 mod.id = "attributification"
 mod.name = "Attributification"
 mod.group = "dev.utherhel.attributification"
-mod.version = "2.1.0"
+mod.version = "2.1.1"
 
 publish.status = "stable"
 # On here, so a plain publishMods only shows what it would upload. A real upload:
