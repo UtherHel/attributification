@@ -30,11 +30,13 @@ public abstract class AttributeMapLoadMixin {
     //?}
         AttributeMapAccess self = (AttributeMapAccess) this;
         self.attributification$suspend(null);
+        self.attributification$beforeLoad();
         try {
             original.call(saved);
         } finally {
             self.attributification$resume();
         }
+        self.attributification$afterLoad();
     }
 
     //? if >=1.21.2 {
@@ -77,9 +79,19 @@ public abstract class AttributeMapLoadMixin {
         ((AttributeMapAccess) this).attributification$suspend(AttributeRedirects.innermostMethodOf(AttributeMap.class));
     }
 
+    @Inject(method = "load", at = @At("HEAD"))
+    private void beforeLoad(CallbackInfo ci) {
+        ((AttributeMapAccess) this).attributification$beforeLoad();
+    }
+
     @Inject(method = {"load", "assignValues"}, at = @At("RETURN"))
     private void resumeRedirects(CallbackInfo ci) {
         ((AttributeMapAccess) this).attributification$resume();
+    }
+
+    @Inject(method = "load", at = @At("RETURN"))
+    private void afterLoad(CallbackInfo ci) {
+        ((AttributeMapAccess) this).attributification$afterLoad();
     }
 }
 *///?}

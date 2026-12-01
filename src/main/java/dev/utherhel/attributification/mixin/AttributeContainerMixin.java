@@ -5,10 +5,12 @@ import com.google.common.collect.Multimap;
 import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeInstanceAccess;
 import dev.utherhel.attributification.util.AttributeMapAccess;
 import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
@@ -106,9 +108,70 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
         created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.value().getDefaultValue()));
         attributes.put(target, created);
+        if (own != null) attributification$moveToCreated(source, own, created, decision);
         if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
                 " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+        }
+    }
+
+    /**
+     * Moves what the source's own instance holds to the target created for it: its modifiers, converted
+     * (a permanent one stays permanent, one the target already holds is dropped), so the source's value does
+     * not jump and nothing is lost (modifiers added before a /reload, saved by 2.1.1 or on the fallback path).
+     * A bidirectional source then loses its own instance: its lookups return the target, and it is not saved
+     * and loaded again on top of the target.
+     */
+    @Unique
+    private void attributification$moveToCreated(Object source, AttributeInstance own, AttributeInstance created,
+                                                 AttributeRedirects.Decision decision) {
+        for (AttributeModifier modifier : new ArrayList<>(own.getModifiers())) {
+            boolean permanent = ((AttributeInstanceAccess) own).attributification$isPermanent(modifier);
+            own.removeModifier(modifier.id());
+            AttributeModifier converted = AttributeUtils.convertModifier(modifier, decision.mapping());
+            if (created.getModifier(converted.id()) != null) continue;
+            if (permanent) {
+                created.addPermanentModifier(converted);
+            } else {
+                created.addTransientModifier(converted);
+            }
+        }
+        if (decision.redirects()) attributes.remove(source);
+    }
+
+    /** Attributes the current load looked up (its saved records), between beforeLoad and afterLoad; null otherwise. */
+    @Unique
+    private HashSet<Object> attributification$loaded;
+
+    @Override
+    public void attributification$beforeLoad() {
+        attributification$loaded = new HashSet<>();
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void attributification$afterLoad() {
+        HashSet<Object> loaded = attributification$loaded;
+        attributification$loaded = null;
+        if (loaded == null) return;
+        ModifierRedirect.clear();
+        for (Object attribute : loaded) {
+            AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+            if (!decision.creates()) continue;
+            Holder<Attribute> target = decision.target();
+            AttributeInstance own = attributes.get(attribute);
+            if (own == null || supplier.hasAttribute(target)) continue;
+            AttributeInstance created = attributes.get(target);
+            if (created == null) {
+                attributification$createTarget(attribute, decision);
+                continue;
+            }
+            // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
+            // follows the source's loaded base (fullReplacement keeps the target's default base)
+            if (!loaded.contains(target) && !decision.mapping().isFullReplacement()) {
+                created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.value().getDefaultValue()));
+            }
+            attributification$moveToCreated(attribute, own, created, decision);
         }
     }
 
@@ -189,13 +252,16 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getInstance", at = @At("HEAD"), cancellable = true)
     private void redirectAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<AttributeInstance> cir) {
         ModifierRedirect.clear();
+        if (attributification$loaded != null) attributification$loaded.add(attribute);
         attributification$ensureTarget(attribute);
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
-            if (decision.redirects()) cir.setReturnValue(null);
+            // The record of a source whose target is the entity's own is skipped; with a target this map creates
+            // (not in its supplier) it loads into the source's own instance and moves to the target after the load
+            if (decision.redirects() && supplier.hasAttribute(decision.target())) cir.setReturnValue(null);
             return;
         }
         if (!AttributeRedirects.enter(attribute)) return;
@@ -482,10 +548,12 @@ public class AttributeContainerMixin implements AttributeMapAccess {
 import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeInstanceAccess;
 import dev.utherhel.attributification.util.AttributeMapAccess;
 import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
@@ -581,9 +649,70 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
         created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.getDefaultValue()));
         attributes.put(target, created);
+        if (own != null) attributification$moveToCreated(source, own, created, decision);
         if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
                 " (base " + created.getBaseValue() + ") on an entity that has " + decision.sourceId());
+        }
+    }
+
+    /^*
+     * Moves what the source's own instance holds to the target created for it: its modifiers, converted
+     * (a permanent one stays permanent, one the target already holds is dropped), so the source's value does
+     * not jump and nothing is lost (modifiers added before a /reload, saved by 2.1.1 or on the fallback path).
+     * A bidirectional source then loses its own instance: its lookups return the target, and it is not saved
+     * and loaded again on top of the target.
+     ^/
+    @Unique
+    private void attributification$moveToCreated(Object source, AttributeInstance own, AttributeInstance created,
+                                                 AttributeRedirects.Decision decision) {
+        for (AttributeModifier modifier : new ArrayList<>(own.getModifiers())) {
+            boolean permanent = ((AttributeInstanceAccess) own).attributification$isPermanent(modifier);
+            own.removeModifier(modifier.getId());
+            AttributeModifier converted = AttributeUtils.convertModifier(modifier, decision.mapping());
+            if (created.getModifier(converted.getId()) != null) continue;
+            if (permanent) {
+                created.addPermanentModifier(converted);
+            } else {
+                created.addTransientModifier(converted);
+            }
+        }
+        if (decision.redirects()) attributes.remove(source);
+    }
+
+    /^* Attributes the current load looked up (its saved records), between beforeLoad and afterLoad; null otherwise. ^/
+    @Unique
+    private HashSet<Object> attributification$loaded;
+
+    @Override
+    public void attributification$beforeLoad() {
+        attributification$loaded = new HashSet<>();
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void attributification$afterLoad() {
+        HashSet<Object> loaded = attributification$loaded;
+        attributification$loaded = null;
+        if (loaded == null) return;
+        ModifierRedirect.clear();
+        for (Object attribute : loaded) {
+            AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
+            if (!decision.creates()) continue;
+            Attribute target = decision.target();
+            AttributeInstance own = attributes.get(attribute);
+            if (own == null || supplier.hasAttribute(target)) continue;
+            AttributeInstance created = attributes.get(target);
+            if (created == null) {
+                attributification$createTarget(attribute, decision);
+                continue;
+            }
+            // Created before the load (e.g. in the entity's constructor) and no saved record of its own: its base
+            // follows the source's loaded base (fullReplacement keeps the target's default base)
+            if (!loaded.contains(target) && !decision.mapping().isFullReplacement()) {
+                created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), own.getBaseValue(), target.getDefaultValue()));
+            }
+            attributification$moveToCreated(attribute, own, created, decision);
         }
     }
 
@@ -656,13 +785,16 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     @Inject(method = "getInstance(Lnet/minecraft/world/entity/ai/attributes/Attribute;)Lnet/minecraft/world/entity/ai/attributes/AttributeInstance;", at = @At("HEAD"), cancellable = true)
     private void redirectAttribute(Attribute attribute, CallbackInfoReturnable<AttributeInstance> cir) {
         ModifierRedirect.clear();
+        if (attributification$loaded != null) attributification$loaded.add(attribute);
         attributification$ensureTarget(attribute);
         AttributeRedirects.State state = AttributeRedirects.state(attribute);
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && !decision.forwards() && pastTargets.length == 0) return;
         if (attributification$isSuspended()) {
-            if (decision.redirects()) cir.setReturnValue(null);
+            // The record of a source whose target is the entity's own is skipped; with a target this map creates
+            // (not in its supplier) it loads into the source's own instance and moves to the target after the load
+            if (decision.redirects() && supplier.hasAttribute(decision.target())) cir.setReturnValue(null);
             return;
         }
         if (!AttributeRedirects.enter(attribute)) return;
