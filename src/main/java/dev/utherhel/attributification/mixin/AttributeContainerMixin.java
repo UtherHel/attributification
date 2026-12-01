@@ -51,7 +51,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     /**
      * Attributes this map already checked for a target to create ({@link #attributification$ensureTarget}),
      * for the unifier version in {@link #attributification$ensuredVersion}; null until one is involved.
-      */
+     */
     @Unique
     private HashSet<Object> attributification$ensured;
 
@@ -63,7 +63,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * and attribute: on a lookup of the source, or of the target (also while loading, so the target's saved
      * record finds the instance it loads into). While the map loads, a lookup of a source creates nothing:
      * its base may still be loaded, and a target without a saved record is then created from it afterwards.
-      */
+     */
     @Unique
     private void attributification$ensureTarget(Object attribute) {
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
@@ -86,7 +86,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * Adds the target instance when the map has the source (an instance or a default) and no target: it
      * reports its changes like the map's own instances (sync and save), and its base is the source's,
      * converted ({@link AttributeRedirects#createdTargetBase}).
-      */
+     */
     @Unique
     @SuppressWarnings("unchecked")
     private void attributification$createTarget(Object sourceAttribute, AttributeRedirects.Decision decision) {
@@ -526,7 +526,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     /^*
      * Attributes this map already checked for a target to create ({@link #attributification$ensureTarget}),
      * for the unifier version in {@link #attributification$ensuredVersion}; null until one is involved.
-      ^/
+     ^/
     @Unique
     private HashSet<Object> attributification$ensured;
 
@@ -538,7 +538,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * and attribute: on a lookup of the source, or of the target (also while loading, so the target's saved
      * record finds the instance it loads into). While the map loads, a lookup of a source creates nothing:
      * its base may still be loaded, and a target without a saved record is then created from it afterwards.
-      ^/
+     ^/
     @Unique
     private void attributification$ensureTarget(Object attribute) {
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
@@ -561,7 +561,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
      * Adds the target instance when the map has the source (an instance or a default) and no target: it
      * reports its changes like the map's own instances (sync and save), and its base is the source's,
      * converted ({@link AttributeRedirects#createdTargetBase}).
-      ^/
+     ^/
     @Unique
     @SuppressWarnings("unchecked")
     private void attributification$createTarget(Object sourceAttribute, AttributeRedirects.Decision decision) {
