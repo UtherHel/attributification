@@ -30,6 +30,12 @@ public final class MappingFileNames {
     /** Longest accepted bare name, so the resulting path stays sane. */
     public static final int MAX_NAME_LENGTH = 48;
 
+    /** Longest accepted namespace. */
+    public static final int MAX_NAMESPACE_LENGTH = 64;
+
+    /** Longest file id written to the log. */
+    private static final int MAX_LOGGED_LENGTH = 64;
+
     private MappingFileNames() {}
 
     // ── Character rules ───────────────────────────────────────────────────
@@ -66,7 +72,7 @@ public final class MappingFileNames {
         for (int i = 0; i < name.length(); i++) {
             if (!isNameCharValid(name.charAt(i))) return false;
         }
-        return true;
+        return !isWindowsReserved(name);
     }
 
     /** Validates a file name including its {@code .json} extension. */
@@ -77,15 +83,54 @@ public final class MappingFileNames {
         );
     }
 
-    /** A namespace may contain dots, but not start or end with one: {@code ".."} would leave the data folder. */
+    /**
+     * A namespace may contain dots, but not start or end with one: {@code ".."} would leave the data folder.
+     * At most {@link #MAX_NAMESPACE_LENGTH} characters.
+     */
     public static boolean isValidNamespace(String namespace) {
-        if (namespace == null || namespace.isEmpty()) return false;
+        if (namespace == null || namespace.isEmpty() || namespace.length() > MAX_NAMESPACE_LENGTH) return false;
+        if (isWindowsReserved(namespace)) return false;
         if (namespace.charAt(0) == '.' || namespace.charAt(namespace.length() - 1) == '.') return false;
         for (int i = 0; i < namespace.length(); i++) {
             char c = namespace.charAt(i);
             if (!isNameCharValid(c) && c != '.') return false;
         }
         return true;
+    }
+
+    /**
+     * Whether Windows refuses {@code name} as a file or folder name: {@code CON}, {@code PRN}, {@code AUX},
+     * {@code NUL}, {@code COM0}-{@code COM9} and {@code LPT0}-{@code LPT9}, in any case and with any
+     * extension ({@code nul.json} and {@code con.foo} are the device too).
+     */
+    public static boolean isWindowsReserved(String name) {
+        if (name == null) return false;
+        int dot = name.indexOf('.');
+        String base = (dot < 0 ? name : name.substring(0, dot)).toLowerCase(Locale.ROOT);
+        switch (base) {
+            case "con", "prn", "aux", "nul":
+                return true;
+            default:
+                break;
+        }
+        return base.length() == 4
+            && (base.startsWith("com") || base.startsWith("lpt"))
+            && base.charAt(3) >= '0' && base.charAt(3) <= '9';
+    }
+
+    /**
+     * A client-supplied id made safe for the log: characters outside {@code [a-z0-9/._-]} become {@code ?},
+     * and it is cut to 64 characters.
+     */
+    public static String forLog(String raw) {
+        if (raw == null) return "null";
+        StringBuilder out = new StringBuilder(Math.min(raw.length(), MAX_LOGGED_LENGTH) + 3);
+        for (int i = 0; i < raw.length() && i < MAX_LOGGED_LENGTH; i++) {
+            char c = raw.charAt(i);
+            out.append(isNameCharValid(c) || c == '/' || c == '.' ? c : '?');
+        }
+        if (raw.length() > MAX_LOGGED_LENGTH) out.append("...");
+        return out.toString();
     }
 
     /**

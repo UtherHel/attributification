@@ -22,9 +22,9 @@ public record DeleteMappingFilePayload(String fileName) implements CustomPacketP
     //? if >=1.20.5 {
     public static final Type<DeleteMappingFilePayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "delete_mapping_file")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("delete_mapping_file"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "delete_mapping_file")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("delete_mapping_file"))
         *///?}
     );
 
@@ -36,11 +36,11 @@ public record DeleteMappingFilePayload(String fileName) implements CustomPacketP
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "delete_mapping_file");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("delete_mapping_file"));
     *///?}
 
     public static DeleteMappingFilePayload decode(FriendlyByteBuf buf) {
-        return new DeleteMappingFilePayload(buf.readUtf());
+        return new DeleteMappingFilePayload(buf.readUtf(MappingProtocol.MAX_ID_LENGTH));
     }
 
     public void encode(FriendlyByteBuf buf) {

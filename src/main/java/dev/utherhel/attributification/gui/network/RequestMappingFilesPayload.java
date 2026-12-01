@@ -20,9 +20,9 @@ public record RequestMappingFilesPayload() implements CustomPacketPayload {
     //? if >=1.20.5 {
     public static final Type<RequestMappingFilesPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "request_mapping_files")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_files"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "request_mapping_files")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_files"))
         *///?}
     );
 
@@ -34,7 +34,7 @@ public record RequestMappingFilesPayload() implements CustomPacketPayload {
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "request_mapping_files");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_files"));
     *///?}
 
     public static RequestMappingFilesPayload decode(FriendlyByteBuf buf) {

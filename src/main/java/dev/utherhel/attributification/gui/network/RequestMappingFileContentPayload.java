@@ -22,9 +22,9 @@ public record RequestMappingFileContentPayload(String fileName) implements Custo
     //? if >=1.20.5 {
     public static final Type<RequestMappingFileContentPayload> ID = new Type<>(
         //? if >=1.21 {
-        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, "request_mapping_file_content")
+        ResourceLocation.fromNamespaceAndPath(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_file_content"))
         //?} else {
-        /*new ResourceLocation(Attributifaction.MOD_ID, "request_mapping_file_content")
+        /*new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_file_content"))
         *///?}
     );
 
@@ -36,11 +36,11 @@ public record RequestMappingFileContentPayload(String fileName) implements Custo
         return ID;
     }
     //?} else {
-    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, "request_mapping_file_content");
+    /*public static final ResourceLocation ID = new ResourceLocation(Attributifaction.MOD_ID, MappingProtocol.path("request_mapping_file_content"));
     *///?}
 
     public static RequestMappingFileContentPayload decode(FriendlyByteBuf buf) {
-        return new RequestMappingFileContentPayload(buf.readUtf());
+        return new RequestMappingFileContentPayload(buf.readUtf(MappingProtocol.MAX_ID_LENGTH));
     }
 
     public void encode(FriendlyByteBuf buf) {

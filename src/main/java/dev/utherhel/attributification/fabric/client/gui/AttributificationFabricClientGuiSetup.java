@@ -105,13 +105,23 @@ public final class AttributificationFabricClientGuiSetup
                 });
             }
         );
+        // The outcome of a save, delete, convert or read, so the editor reports what really happened
+        ClientPlayNetworking.registerGlobalReceiver(
+            MappingOpResultPayload.ID,
+            (payload, context) -> context.client().execute(() -> MappingsScreen.deliverOpResult(
+                payload.op(), payload.fileId(), payload.ok(), payload.messageKey()
+            ))
+        );
         // The server's mappings: client-side values and tooltips use them; they go when leaving the server
         ClientPlayNetworking.registerGlobalReceiver(
             SyncMappingsPayload.ID,
             (payload, context) -> context.client().execute(() -> MappingSync.apply(payload))
         );
         ClientPlayConnectionEvents.DISCONNECT.register(
-            (handler, client) -> client.execute(MappingSync::clear)
+            (handler, client) -> client.execute(() -> {
+                MappingSync.resetClient();
+                MappingsScreen.resetClientState();
+            })
         );
     }
 }
@@ -125,6 +135,7 @@ import dev.utherhel.attributification.gui.network.DeleteMappingFilePayload;
 import dev.utherhel.attributification.gui.network.LegacyMappingsFoundPayload;
 import dev.utherhel.attributification.gui.network.MappingFileContentPayload;
 import dev.utherhel.attributification.gui.network.MappingFilesListPayload;
+import dev.utherhel.attributification.gui.network.MappingOpResultPayload;
 import dev.utherhel.attributification.gui.network.OpenGuiPayload;
 import dev.utherhel.attributification.gui.network.RequestAttributesListPayload;
 import dev.utherhel.attributification.gui.network.RequestMappingFileContentPayload;
@@ -202,12 +213,21 @@ public final class AttributificationFabricClientGuiSetup implements ClientModIni
             client.execute(() -> MappingsScreen.deliverLegacyCount(payload.count()));
         });
 
+        // The outcome of a save, delete, convert or read, so the editor reports what really happened
+        ClientPlayNetworking.registerGlobalReceiver(MappingOpResultPayload.ID, (client, handler, buf, responseSender) -> {
+            MappingOpResultPayload payload = MappingOpResultPayload.decode(buf);
+            client.execute(() -> MappingsScreen.deliverOpResult(payload.op(), payload.fileId(), payload.ok(), payload.messageKey()));
+        });
+
         // The server's mappings: client-side values and tooltips use them; they go when leaving the server
         ClientPlayNetworking.registerGlobalReceiver(SyncMappingsPayload.ID, (client, handler, buf, responseSender) -> {
             SyncMappingsPayload payload = SyncMappingsPayload.decode(buf);
             client.execute(() -> MappingSync.apply(payload));
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(MappingSync::clear));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+            MappingSync.resetClient();
+            MappingsScreen.resetClientState();
+        }));
     }
 
     private static void sendToServer(Object payload) {
