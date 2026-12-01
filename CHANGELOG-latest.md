@@ -1,44 +1,47 @@
-- Mappings live in data packs: `data/<namespace>/attributification/mappings/<file>.json`. Ship them with a modpack, change them per world and apply them with `/reload`
-- Fzzy Config is no longer needed: the log level is in `config/attributification.json` (Fabric) or `config/attributification-common.toml` (Forge, NeoForge)
-- Upgrading from 2.0.x: `/attributification gui` finds the mappings of the old config file and converts them into the world's data pack when you ask
-- `/attributification gui` (operators): every mapping file in one list, an editor for each mapping and a search over all attributes
-- Minecraft 26.1, 26.2 and 26.3 support (Fabric and NeoForge)
-- Minecraft 1.20.2 - 1.21.11 support (Fabric: every release from 1.20; NeoForge: 1.20.3 - 1.20.6,
-  1.21.1 - 1.21.5 and 1.21.7 - 1.21.11)
-- One codebase for all Minecraft versions and loaders (Stonecutter); 1.20.1 now uses the same
-  mapping engine as 1.21.1 (wildcards, excludes)
-- Architectury API is no longer required
-- Fabric API 0.116.18 (1.21.1) / 0.92.12 (1.20.1), Fabric Loader 0.20.1 (0.16 or newer is required)
-- Mapping editor: the server accepts editor requests only from operators (permission level 2)
-- Clients use the server's mappings: the server sends them when a player joins and after every reload, so the HUD, the inventory and item tooltips show the same values as the server (before, a client of a dedicated server computed the unmapped values)
-- Mistakes in mapping files are reported with the file and the mapping: an attribute ID with a typo, an unknown field (with a suggestion), an unknown `mode` or `operationConversion` (case and `_` no longer matter), a conversion that would divide by zero; such a mapping is skipped instead of half-working. Mappings for mods that are not installed are only counted, and one summary line tells how many mappings are active
-- The default log level is WARNINGS, so these problems show; messages from attribute lookups that run every tick are logged once
-- Large mapping files open and save in the editor (they travel compressed; before, a file of more than 32767 characters disconnected the editor's player); one too large even then is refused with a message instead
-- Fix: rare crashes or wrong values in single player from a lookup cache shared by the server and the client thread
-- Fix: Full Replacement removed the source attribute's item modifiers instead of moving them to the
-  target, so neither attribute changed (#2)
-- Fix (Fabric): equipment used the unconverted item modifiers; only tooltips were converted
-- Fix: item modifiers were converted twice (value divided by the conversion equivalence two times)
-- Fix: the target attribute's own modifiers were divided by the conversion equivalence as well; only
-  modifiers that reach the target through the source attribute are converted now
-- Fix: `debug.logLevel` was ignored, so every redirected attribute lookup and read was logged at
-  INFO; info lines are written again only with `logLevel = ALL`
-- Removed unused modifier tracking that grew with every modifier added to a target attribute
-- Fix: tooltips of unidirectional mappings were not converted
-- Fix: the mapping editor refuses file names that would leave the data pack folder
-- Fix: loading an entity from a save could change its attribute base values
-- Fix: converted modifiers could stay on the target attribute after the source modifier was removed
-- Fix: setting the base value of a mapped source attribute (commands, other mods) now changes the target
-- Fix: modifiers added to the source attribute through any of the add methods (permanent, transient, by other mods) are converted, not only some of them
-- Fix: loops between mappings are always found and skipped, and the fallback target of a chained mapping is the right one
-- Fix (Fabric): the client no longer removes the mod's resource pack from its options as incompatible
-- Mapping editor: files and the world data pack have size limits, saved files must be valid mapping JSON, saves per player are rate limited, file contents are unpacked only after the permission check, and Windows reserved names (`con`, `nul`, ...) are refused
-- Mapping editor: the server answers every open, save, delete and convert with the result or the reason it failed; a file that is too large or unreadable is refused instead of opening empty
-- Mapping editor: asks before discarding or deleting, and checks the input like the server does (attribute IDs, numbers, equivalence 0); every `mode` / `operationConversion` spelling the loader accepts is kept, and an unknown one is kept and shown as an error
-- Mapping editor: a file saved in a new namespace takes effect without `/reload`
-- NeoForge: the network channel is optional and Forge accepts clients without the mod, so players without it can join
-- The converter of 2.0.x mappings skips an entry with an invalid number (with a warning) instead of failing the whole file
-- A mapping with equivalence 0 is now skipped with a warning (2.0.x accepted it when conversionEquivalence was set); the legacy converter fixes this automatically where it is safe
-- Data pack `config.json` files apply in data pack order
-- Building from source: `publishMods` is a dry run unless `-Ppublish.real=true` is given
-- Russian translation
+#### Upgrade notes
+- Update the mod on the server and on every client at the same time. A client with a different version of the mod gets no mappings from the server (its tooltips and HUD show unconverted values) and cannot open the editor; on Forge 1.20.1 it cannot join
+- Fabric: Fabric Loader 0.16 or newer is required (0.16.10 for Minecraft 1.20 - 1.20.1, 0.16.5 for 1.21 - 1.21.1, 0.17 for 26.x)
+- NeoForge 1.21.1: NeoForge 21.1.215 or newer is required
+- Fzzy Config and Architectury API are no longer needed and can be removed
+- Mappings from the 2.0.x config file are no longer loaded: open `/attributification gui` in each world and convert them into the world's data pack
+- After the first start, check the log for skipped mappings: a mapping with an error, a loop or equivalence 0 is now skipped with a warning
+
+#### New
+- Mappings are data pack files: `data/<namespace>/attributification/mappings/<file>.json`. Ship them with a modpack, change them per world and apply them with `/reload`. Wildcards and excludes work on every Minecraft version, 1.20.1 included
+- In-game editor `/attributification gui` (operators, permission level 2): all mapping files in one list, an editor for each mapping and a search over all attributes
+- The editor applies a save, a delete or a conversion right away, without `/reload`; when that is not possible, it says that `/reload` is needed
+- The editor asks before discarding unsaved changes or deleting, checks attribute IDs and numbers before saving, keeps unknown fields and comments in the file, and shows the server's answer to every request. Files up to 1 MB open and save in the editor
+- Converter for 2.0.x mappings: the editor finds the mappings in the old config file and writes them into the world's data pack when you ask. An entry with an invalid number is skipped with a warning; equivalence 0 is replaced with 1 where the mapping's mode does not use it
+- The log level is set in `config/attributification.json` (Fabric) or `config/attributification-common.toml` (Forge, NeoForge), and a data pack can override it in `data/<namespace>/attributification/config.json` (the pack higher in the list wins). The default is now WARNINGS instead of ERRORS
+- Clients use the server's mappings: the server sends them when a player joins and after every reload, so the HUD, the inventory and tooltips show the same values as the server
+- New Minecraft versions: Fabric 1.20 - 1.21.11 and 26.1 - 26.3; NeoForge 1.20.3 - 1.20.6, 1.21.2 - 1.21.5, 1.21.7 - 1.21.11 and 26.1 - 26.3 (2.0.x: Fabric and Forge 1.20.1, Fabric and NeoForge 1.21.1)
+- Built-in mappings also work with the 1.21 mod IDs of Apothic Attributes, Eidolon Repraised and More RPG Library
+- Russian translation of the editor and its messages
+
+#### Changed
+- A mapping with equivalence 0 is skipped with a warning; 2.0.x accepted it when `conversionEquivalence` was set
+- Errors in mapping files are reported with the file and the mapping: a mistyped attribute ID, an unknown field (with a suggestion), an unknown `mode` or `operationConversion`, a conversion that would divide by zero. Such a mapping is skipped
+- `mode` and `operationConversion` values ignore case and `_`
+- Mappings for mods that are not installed are not reported one by one; one summary line tells how many mappings are active
+- Messages from attribute lookups that run every tick are logged once instead of every time
+
+#### Fixes: attributes and saves
+- Full Replacement removed the source attribute's item modifiers instead of moving them to the target, so neither attribute changed (#2)
+- Item modifiers were converted twice (the value was divided by the conversion equivalence two times)
+- The target attribute's own modifiers were divided by the conversion equivalence too; now only modifiers that come through the source attribute are converted
+- Modifiers added to a source attribute by any method (permanent, transient, replace, by other mods) are converted, not only some of them
+- Converted modifiers could stay on the target attribute after the source modifier was removed
+- Reading or setting the base value of a mapped source attribute (commands, other mods) now converts between source and target units
+- Loading an entity from a save could change its attribute base values
+- Rare crashes or wrong values in single player, caused by a lookup cache shared by the server and client threads
+- Memory no longer grows with every modifier added to a target attribute
+- Tooltips on 1.21+ also convert attribute modifiers that come from enchantments
+
+#### Fixes: mappings
+- Loops between mappings are always found and skipped
+- In a chain of mappings (A to B, B to C) A is converted straight to C, with the right fallback targets
+- A mapping written explicitly takes priority over one produced by a wildcard
+
+#### Fixes: compatibility and network
+- Players without the mod can join a server that has it (Fabric, Forge and NeoForge); they get neither the editor nor the server's mappings
+- The server checks every editor request for operator permission, refuses file names that would leave the data pack folder and Windows reserved names (`con`, `nul`, ...), limits file and data pack size, accepts only valid mapping files and limits how often one player can save

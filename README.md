@@ -6,27 +6,29 @@
 <a href="https://github.com/UtherHel/attributification"><img src="https://raw.githubusercontent.com/UtherHel/assets/main/buttons/github.webp" alt="GitHub" height="40"></a>
 </p>
 
-**Two mods, one Fire Spell Power.** Spell Power counts fire power in points, Iron's Spells in percent, and gear from each mod only raises its own number. Attributification maps an attribute of one mod onto the matching attribute of another: item bonuses move over at the right scale, and the old attribute keeps answering, so nothing that reads it breaks.
+**Two mods, one Fire Spell Power.** Spell Power counts fire power in points, Iron's Spells in percent, and gear from each mod raises only its own number. Attributification maps an attribute of one mod onto the matching attribute of another: item bonuses move to the target attribute at the right scale, and the old attribute reports the converted value, so tooltips and formulas that read it keep working.
 
-Minecraft 1.20 - 26.3: Fabric 1.20 - 26.3, Forge 1.20.1, NeoForge 1.20.3 - 1.20.6, 1.21.1 - 1.21.5 and 1.21.7 - 26.3. Install it on the server and on every client. Fabric needs Fabric API.
+Minecraft 1.20 - 26.3: Fabric 1.20 - 26.3, Forge 1.20.1, NeoForge 1.20.3 - 1.20.6, 1.21.1 - 1.21.5 and 1.21.7 - 26.3. Fabric needs Fabric API and Fabric Loader 0.16 or newer (0.16.10 on 1.20 - 1.20.1, 0.16.5 on 1.21 - 1.21.1, 0.17 on 26.x). NeoForge 1.21.1 needs NeoForge 21.1.215 or newer.
+
+Install it on the server and on every client (in single player, your game is both). A player without the mod can still join a server, but sees unconverted numbers in tooltips and the inventory and cannot open the editor.
 
 ![Features](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/title-features.webp)
 
 - **Mappings are data-pack files,** so you can ship them with a modpack, change them per world and apply them with `/reload`.
 - **Bonuses move at the right scale.** Spell Power's +6 Fire becomes +30% Fire Spell Power; a flat bonus can turn into a percentage.
-- **The old attribute still answers** with the new value, so tooltips and formulas of the other mod keep working.
+- **The old attribute still answers** with the converted value, so tooltips and formulas of the other mod keep working.
 - **Fallbacks:** list several targets, and the first one that is installed is used.
-- **Wildcards:** `spell_power:*` maps a whole mod, `exclude` leaves some attributes out.
-- **No double bonuses:** in `fullReplacement` mode every item bonus goes to the target only.
-- **Same numbers on the client:** the server sends its mappings to every player.
-- **An editor in the game** for operators: `/attributification gui`.
-- **Ready-made mappings** for Spell Power, Iron's Spells, Apothic Attributes, Obscure API, GTBC's SpellLib, Ars Nouveau, Eidolon, Goety, Lodestone, Wizard's Reborn, Ranged Weapon API, More RPG Classes, Iter RPG and T.O Magic 'n Extras. A mapping for a mod you don't have does nothing.
+- **Wildcards:** `spell_power:*` maps every attribute of a mod, `exclude` leaves some out.
+- **No double bonuses:** in `fullReplacement` mode the old attribute stays at its base value, so only the target's mod uses the bonus.
+- **Same numbers on the client:** the server sends its mappings to every player on join and after each reload.
+- **An editor in the game** for operators (permission level 2): `/attributification gui`. Saved changes apply at once.
+- **Ready-made mappings** for Spell Power, Iron's Spells, Apothic Attributes, Obscure API, Turtleboi's Core Library, GTBC's SpellLib and Geomancy Plus, Ars Nouveau, Eidolon, Goety, Lodestone, Wizard's Reborn, Ranged Weapon API, More RPG Classes, Iter RPG and T.O Magic 'n Extras. A mapping for a mod you don't have does nothing.
 
 ![How to use](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/title-how-to-use.webp)
 
-Install it next to the mods whose attributes overlap. The built-in mappings work on their own: a ring with Spell Power's Fire now raises Iron's Spells' Fire Spell Power.
+Install it next to the mods whose attributes overlap. The built-in mappings need no setup: a ring with Spell Power's Fire now raises Iron's Spells' Fire Spell Power.
 
-To add a mapping, use `/attributification gui` (your files go into a data pack of the world) or put a file into any data pack, for example `data/mypack/attributification/mappings/earth.json`:
+To add a mapping, open `/attributification gui` and create a file there (it is saved in the world, in `<world>/datapacks/attributification_gui/`), or put a file into any data pack under `data/<namespace>/attributification/mappings/` and run `/reload`. For example, `data/mypack/attributification/mappings/earth.json`:
 
 ```json
 {
@@ -42,26 +44,31 @@ To add a mapping, use `/attributification gui` (your files go into a data pack o
 }
 ```
 
-Boots with +6 Spell Power Earth now give +30% Geo Spell Power (6 / 20), or Nature Spell Power when Geomancy Plus is not installed. The player's Earth reads as that value times 3.
+Boots with +6 Spell Power Earth now give +30% Geo Spell Power (6 / 20 = 0.3, added as a share of the base value), or Nature Spell Power when Geomancy Plus is not installed. Spell Power's Earth reads as Geo Spell Power x 3.
 
 ![Settings](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/title-settings.webp)
 
 | Field | If left out | What it does |
 | --- | --- | --- |
-| `source` / `sources` | - | the attribute to replace; `*` matches any part of the ID |
-| `target` / `targets` | - | where the bonuses go; with several, the first installed one |
-| `exclude` | none | IDs the wildcard skips |
-| `mode` | `bidirectional` | `bidirectional`: the source reads as target x `equivalence`; `unidirectional`: the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes; `fullReplacement`: the source keeps its base value, all bonuses go to the target |
+| `source` / `sources` | - | the attribute to replace, one ID or a list; `*` matches any part of the ID |
+| `target` / `targets` | - | where the bonuses go, one ID or a list: the first installed one is used; a `*` here is filled with what the source's `*` matched (`spell_power:*` to `mymod:*_power`) |
+| `exclude` | none | IDs (`*` allowed) that a wildcard source skips |
+| `mode` | `bidirectional` | `bidirectional`: bonuses go to the target, the source reads as the target x `equivalence`; `unidirectional`: bonuses go to the target, the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes, bonuses stay on the source; `fullReplacement`: bonuses go to the target, the source keeps its base value |
+| `equivalence` | 1 | the source reads as the target's value times this; 0 is not allowed |
 | `conversionEquivalence` | 0 (use `equivalence`) | item bonuses are divided by it on their way to the target |
-| `equivalence` | 1 | the source reads as the target's value times this |
-| `subtractValue` | 0 | taken off the target's value before `equivalence` |
-| `operationConversion` | `DEFAULT` | `ADDITION_TO_MULTIPLY_BASE` or `ADDITION_TO_MULTIPLY_TOTAL` turn flat bonuses into percentages |
+| `subtractValue` | 0 | taken off the target's value before `equivalence`, for attributes with different base values |
+| `operationConversion` | `DEFAULT` | `DEFAULT` keeps the bonus as it is; `ADDITION_TO_MULTIPLY_BASE` or `ADDITION_TO_MULTIPLY_TOTAL` turn a flat bonus into a percentage of the base or the total value |
+| `comment` | none | a note for people; the mod ignores it |
 
-The built-in mappings are `data/attributification/attributification/mappings/defaults.json` in the mod: a data pack with a file of the same path replaces it.
+The built-in mappings are `data/attributification/attributification/mappings/defaults.json` in the mod: a data pack with a file of the same path replaces them, and `{"mappings": []}` in it turns them off.
 
-**Mistakes are reported in the log** with the file and the mapping: a typo in an attribute ID, an unknown field or mode, a division by zero. One summary line tells how many mappings are active. The log level (`NONE`, `ERRORS`, `WARNINGS` by default, `ALL`) is `debug.logLevel` in `config/attributification.json` on Fabric, `config/attributification-common.toml` on Forge and NeoForge up to 26.2, and `config/attributification-local.toml` on NeoForge 26.3.
+**The editor** (`/attributification gui`, operators only) lists every mapping file. Files in the world's data pack can be edited and deleted; files from other data packs and from the mod are read-only, and Override saves an editable copy into the world that replaces the original. A save applies at once; if the editor asks for `/reload`, run it. Files larger than 1 MB cannot be opened or saved in the editor: split them or edit them by hand.
 
-**Coming from 2.0?** Open `/attributification gui`: it finds the mappings of the old config file and converts them into a data pack when you ask.
+**If a mapping does nothing,** look in the server log. Every mistake is reported with the file and the mapping: a typo in an attribute ID, an unknown field or mode, `equivalence` 0, a division by zero. Such a mapping is skipped. One summary line tells how many mappings are active and how many wait for mods that are not installed. If `/attributification gui` does not open, install the mod on your client, in the same version as on the server.
+
+The log level (`NONE`, `ERRORS`, `WARNINGS` by default, `ALL`) is `debug.logLevel` in `config/attributification.json` on Fabric, `config/attributification-common.toml` on Forge and NeoForge up to 26.2, and `config/attributification-local.toml` on NeoForge 26.3. A data pack can set it with `{"logLevel": "ALL"}` in `data/<namespace>/attributification/config.json`.
+
+**Coming from 2.0?** Fzzy Config is no longer needed. Open `/attributification gui`: it finds the mappings of the old config file and converts them into the world's data pack when you press Convert Old. A 2.0 mapping with `equivalence` 0 is fixed where it is safe; otherwise it is skipped with a warning.
 
 **Same idea, for effects:** [Effectification](https://modrinth.com/mod/effectification).
 
