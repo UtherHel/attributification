@@ -15,7 +15,7 @@ import java.util.function.Consumer;
  * values (its own player's, for the HUD and the inventory) and draws item tooltips; without the
  * server's mappings it showed the unmapped numbers. The platform code sends {@link #payload()} to a
  * player who joins, sets {@link #broadcaster} to reach every player after a reload, hands what a
- * client receives to {@link #apply} and calls {@link #resetClient} (or {@link #clear}) when the
+ * client receives to {@link #apply} and calls {@link #resetClient} when the
  * client leaves the server.
  */
 public final class MappingSync {
@@ -93,11 +93,6 @@ public final class MappingSync {
             "Using the server's " + accepted.size() + " attribute mappings" +
                 (rejected > 0 ? " (" + rejected + " invalid one(s) ignored)" : "")
         );
-    }
-
-    /** Client side: the connection to the server ended; a remote server's mappings no longer apply. */
-    public static void clear() {
-        MappingLoader.reset(true);
     }
 
     /**

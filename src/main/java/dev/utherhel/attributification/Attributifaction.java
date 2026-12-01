@@ -3,8 +3,6 @@ package dev.utherhel.attributification;
 import dev.utherhel.attributification.config.AttributificationConfig;
 import dev.utherhel.attributification.config.DefaultAttributificationConfig;
 import dev.utherhel.attributification.util.AttributeUtils;
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 
 public final class Attributifaction {
 
@@ -21,10 +19,6 @@ public final class Attributifaction {
 
     /** Serializes init/reload: the server thread and the client thread can both reload in single player. */
     private static final Object RELOAD_LOCK = new Object();
-
-    // Cache clear callbacks run after each new unifier is published; registered from mixin static
-    // initializers on any thread, iterated during reloads
-    private static final List<Runnable> cacheClearCallbacks = new CopyOnWriteArrayList<>();
 
     private Attributifaction() {
         // Private constructor to hide implicit one
@@ -72,17 +66,6 @@ public final class Attributifaction {
     }
 
     /**
-     * Registers a callback to clear cache when config is reloaded.
-     * Called from mixins to register their cache clearing methods. The callbacks run after the new
-     * {@link AttributeUnifier} is published, so a cache refilled concurrently already sees the new mappings;
-     * a cache that must never keep an entry computed from the previous unifier should also compare
-     * {@link #getAttributeUnifierVersion()}.
-     */
-    public static void registerCacheClearCallback(Runnable callback) {
-        cacheClearCallbacks.add(callback);
-    }
-
-    /**
      * Reloads the AttributeUnifier with current config.
      * Called when datapacks or config are reloaded.
      */
@@ -110,16 +93,6 @@ public final class Attributifaction {
     private static void publishUnifier(AttributeUnifier unifier) {
         attributeUnifier = unifier;
         attributeUnifierVersion++;
-
-        for (Runnable callback : cacheClearCallbacks) {
-            try {
-                callback.run();
-            } catch (Exception e) {
-                AttributificationLogger.warn(
-                    "Failed to clear cache: " + e.getMessage()
-                );
-            }
-        }
 
         AttributeUtils.clearCaches();
     }

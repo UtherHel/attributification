@@ -173,7 +173,8 @@ class MappingEntryScreen extends CompatScreen {
 
     /**
      * Checks the number fields like the server does: each must hold a finite
-     * number, and the divisor may not be 0. Done stays disabled until they do.
+     * number and equivalence may not be 0; every attribute ID must be one the
+     * loader can read. Done stays disabled until they do.
      */
     private void revalidate() {
         Component found = null;
@@ -196,6 +197,9 @@ class MappingEntryScreen extends CompatScreen {
                     if (!row.key.equals(SUBTRACT_VALUE)) row.setError(found);
                 }
             }
+        }
+        if (found == null) {
+            found = mapping.idProblem();
         }
         problem = found == null ? null : found.copy().withStyle(ChatFormatting.RED);
         if (doneButton != null) {
@@ -501,6 +505,7 @@ class MappingEntryScreen extends CompatScreen {
             field.setResponder(value -> {
                 if (index < backing.size()) backing.set(index, value.trim());
                 refreshState();
+                revalidate();
             });
 
             searchBtn = Button.builder(
@@ -979,7 +984,8 @@ class MappingEntryScreen extends Screen {
 
     /^*
      * Checks the number fields like the server does: each must hold a finite
-     * number, and the divisor may not be 0. Done stays disabled until they do.
+     * number and equivalence may not be 0; every attribute ID must be one the
+     * loader can read. Done stays disabled until they do.
      ^/
     private void revalidate() {
         Component found = null;
@@ -1002,6 +1008,9 @@ class MappingEntryScreen extends Screen {
                     if (!row.key.equals(SUBTRACT_VALUE)) row.setError(found);
                 }
             }
+        }
+        if (found == null) {
+            found = mapping.idProblem();
         }
         problem = found == null ? null : found.copy().withStyle(ChatFormatting.RED);
         if (doneButton != null) {
@@ -1325,6 +1334,7 @@ class MappingEntryScreen extends Screen {
             field.setResponder(value -> {
                 if (index < backing.size()) backing.set(index, value.trim());
                 refreshState();
+                revalidate();
             });
 
             searchBtn = Button.builder(

@@ -179,7 +179,7 @@ class MappingEditorScreen extends CompatScreen {
         // not discovered after a /reload.
         for (int i = 0; i < entries.size(); i++) {
             EditableMapping m = entries.get(i);
-            Component problem = m.isComplete() ? m.numberProblem() : null;
+            Component problem = m.isComplete() ? m.problem() : null;
             if (problem != null) {
                 setStatus(
                     Component.translatable(
@@ -374,7 +374,7 @@ class MappingEditorScreen extends CompatScreen {
             EditableMapping mapping = entries.get(index);
             // Red number: the entry will not be saved as it is.
             boolean broken = !mapping.isBlank() && (
-                !mapping.isComplete() || mapping.numberProblem() != null
+                !mapping.isComplete() || mapping.problem() != null
             );
             this.number = Component.translatable(
                 "gui.attributification.mappings.entry_number",
@@ -673,7 +673,7 @@ class MappingEditorScreen extends Screen {
         // not discovered after a /reload.
         for (int i = 0; i < entries.size(); i++) {
             EditableMapping m = entries.get(i);
-            Component problem = m.isComplete() ? m.numberProblem() : null;
+            Component problem = m.isComplete() ? m.problem() : null;
             if (problem != null) {
                 setStatus(
                     Component.translatable(
@@ -879,7 +879,7 @@ class MappingEditorScreen extends Screen {
             EditableMapping mapping = entries.get(index);
             // Red number: the entry will not be saved as it is.
             boolean broken = !mapping.isBlank() && (
-                !mapping.isComplete() || mapping.numberProblem() != null
+                !mapping.isComplete() || mapping.problem() != null
             );
             this.number = Component.translatable(
                 "gui.attributification.mappings.entry_number",

@@ -12,13 +12,10 @@ import java.util.Map;
  */
 public class AttributeUnifier {
 
-    private final AttributificationConfig config;
-
     // Exact source → mapping
     private final Map<String, AttributeMappingEntry> sourceToMapping;
 
     public AttributeUnifier(AttributificationConfig config) {
-        this.config = config;
         Map<String, AttributeMappingEntry> map = new HashMap<>();
         for (AttributeMappingEntry mapping : config.getMappings()) {
             for (String source : mapping.getSourcePatterns()) {
@@ -40,9 +37,5 @@ public class AttributeUnifier {
      */
     public AttributeMappingEntry getMapping(String sourceAttribute) {
         return sourceAttribute != null ? sourceToMapping.get(sourceAttribute) : null;
-    }
-
-    public AttributificationConfig getConfig() {
-        return config;
     }
 }

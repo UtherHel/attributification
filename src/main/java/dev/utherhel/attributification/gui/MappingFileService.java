@@ -20,7 +20,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -81,7 +80,11 @@ public final class MappingFileService {
     public static final String KEY_NO_PERMISSION = KEY_PREFIX + "no_permission";
     public static final String KEY_RELOAD_REQUIRED = KEY_PREFIX + "reload_required";
 
-    /** Largest mapping file the editor reads or writes: the same limit as a save from the client. */
+    /**
+     * Largest mapping file the editor reads or writes: the same limit as a save from the client. The loader
+     * accepts larger files (up to 8 MB); the editor refuses to open those ({@link Status#TOO_LARGE}) rather
+     * than showing them empty, since saving an empty editor would replace the file.
+     */
     public static final int MAX_FILE_BYTES = JsonText.MAX_INFLATED_TO_SERVER;
     public static final int MAX_PACK_FILES = 256;
     public static final long MAX_PACK_BYTES = 16L * 1024 * 1024;
@@ -141,12 +144,10 @@ public final class MappingFileService {
         return files.size() > MAX_LISTED_FILES ? new ArrayList<>(files.subList(0, MAX_LISTED_FILES)) : files;
     }
 
-    /** Content of a file, the world pack's copy first; empty when it does not exist, is too large or unreadable. */
-    public static Optional<String> readFile(MinecraftServer server, String fileId) {
-        return Optional.ofNullable(read(server, fileId).content());
-    }
-
-    /** {@link #readFile} with the reason it failed. */
+    /**
+     * Content of a file, the world pack's copy first, or why it cannot be read. Only {@link Status#NOT_FOUND}
+     * may open as an empty file: a file that is too large or unreadable must not be shown empty.
+     */
     public static Read read(MinecraftServer server, String fileId) {
         String id = MappingFileNames.toValidId(fileId);
         if (id == null) {
@@ -228,6 +229,7 @@ public final class MappingFileService {
             return fail(Status.INVALID_JSON, id);
         }
         Path file = worldFilePath(server, id);
+        boolean newNamespace = isNewNamespace(server, id);
         try {
             if (!fitsIntoPack(server, file, bytes.length)) {
                 return fail(Status.TOO_LARGE, id);
@@ -246,7 +248,7 @@ public final class MappingFileService {
             return fail(Status.IO_ERROR, id);
         }
         AttributificationLogger.info("Saved mapping file: " + id);
-        return applyChanges(server) ? ok(id, KEY_SAVED) : ok(id, KEY_RELOAD_REQUIRED);
+        return applyChanges(server, newNamespace) ? ok(id, KEY_SAVED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
     public static Result delete(MinecraftServer server, String fileId) {
@@ -269,7 +271,7 @@ public final class MappingFileService {
             return fail(Status.IO_ERROR, id);
         }
         AttributificationLogger.info("Deleted mapping file: " + id);
-        return applyChanges(server) ? ok(id, KEY_DELETED) : ok(id, KEY_RELOAD_REQUIRED);
+        return applyChanges(server, false) ? ok(id, KEY_DELETED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
     /**
@@ -283,6 +285,7 @@ public final class MappingFileService {
         }
         String id = MappingFileNames.defaultId(LEGACY_OUTPUT + MappingFileNames.EXTENSION);
         Path file = worldFilePath(server, id);
+        boolean newNamespace = isNewNamespace(server, id);
         int count;
         try {
             if (Files.isSymbolicLink(file)) {
@@ -309,7 +312,7 @@ public final class MappingFileService {
             return fail(Status.IO_ERROR, id);
         }
         AttributificationLogger.info(id + " now holds " + count + " converted legacy mappings");
-        return applyChanges(server) ? ok(id, KEY_CONVERTED) : ok(id, KEY_RELOAD_REQUIRED);
+        return applyChanges(server, newNamespace) ? ok(id, KEY_CONVERTED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
     public static int countLegacy(Path configDir) {
@@ -363,15 +366,19 @@ public final class MappingFileService {
     // ── Applying changes ───────────────────────────────────────────────────
 
     /**
-     * Makes the server use the changed files. A world pack that is not enabled (just created, or created
-     * and never enabled by an older version) is enabled and the datapacks are reloaded the way
-     * {@code /reload} does; otherwise only the mappings reload.
+     * Makes the server use the changed files. The datapacks are reloaded the way {@code /reload} does when
+     * the world pack is not enabled yet (just created, or never enabled by an older version), enabling it,
+     * or when the change gave the pack a namespace it did not have: the server's resources only look into
+     * the namespaces each pack had when they were loaded, so a file there would not be found. Otherwise
+     * only the mappings reload.
      *
+     * @param newNamespace the change created the pack's {@code data/<namespace>/} folder
      * @return false when the change cannot take effect without {@code /reload} or a restart
      */
-    private static boolean applyChanges(MinecraftServer server) {
+    private static boolean applyChanges(MinecraftServer server, boolean newNamespace) {
         PackRepository packs = server.getPackRepository();
-        if (packs.getSelectedIds().contains(PACK_ID)) {
+        boolean enabled = packs.getSelectedIds().contains(PACK_ID);
+        if (enabled && !newNamespace) {
             requestMappingsReload(server);
             return true;
         }
@@ -387,8 +394,10 @@ public final class MappingFileService {
                 return false;
             }
             Collection<String> selected = new ArrayList<>(packs.getSelectedIds());
-            selected.add(PACK_ID);
-            AttributificationLogger.info("Enabling the world datapack " + PACK_ID + " and reloading datapacks");
+            if (!selected.contains(PACK_ID)) selected.add(PACK_ID);
+            AttributificationLogger.info(enabled
+                ? "The world datapack " + PACK_ID + " has a new namespace: reloading datapacks"
+                : "Enabling the world datapack " + PACK_ID + " and reloading datapacks");
             lastReloadMs = System.currentTimeMillis();
             server.reloadResources(selected).whenComplete((done, error) -> {
                 PACK_RELOAD_RUNNING.set(false);
@@ -432,6 +441,18 @@ public final class MappingFileService {
                 if (server.isRunning()) reloadMappingsNow(server);
             });
         });
+    }
+
+    /**
+     * Forgets the reload and write-limit state of a server that has stopped: in single player the next world
+     * runs on a new server, and a reload left marked as running would never be requested again.
+     */
+    public static void onServerStopped() {
+        RELOAD_SCHEDULED.set(false);
+        PACK_RELOAD_RUNNING.set(false);
+        reloadAfterPackReload = false;
+        lastReloadMs = 0;
+        WRITES.clear();
     }
 
     private static void reloadMappingsNow(MinecraftServer server) {
@@ -500,6 +521,11 @@ public final class MappingFileService {
      */
     public static void ensureWorldDatapackMeta(MinecraftServer server) throws IOException {
         DatapackMeta.ensure(worldDatapackRoot(server), "Attributification GUI mappings");
+    }
+
+    /** Whether the world pack has no {@code data/<namespace>/} folder for {@code id} yet. */
+    private static boolean isNewNamespace(MinecraftServer server, String id) {
+        return !Files.isDirectory(worldDatapackRoot(server).resolve("data").resolve(MappingFileNames.namespaceOf(id)));
     }
 
     /** Whether {@code path} (or its nearest existing parent) really is inside the world pack, links resolved. */

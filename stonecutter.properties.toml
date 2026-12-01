@@ -25,7 +25,10 @@ deps.mixin = "0.8.5"
 # FML (javafml) range in neoforge.mods.toml; NeoForge 20.4 / 20.6 ship FML 2 / 3
 mod.fml_compat = "[4,)"
 
-# supported_formats of pack.mcmeta (1.20.2 - 1.21.8) for a jar that spans data pack formats; "" = pack_format only
+# supported_formats of pack.mcmeta (1.20.2 - 1.21.8), "" = pack_format only. The one pack.mcmeta describes both the
+# mod's data (server, pack_format = data pack format) and its assets (client, resource pack format), so the range
+# runs from the resource pack format to the data pack format; a client otherwise drops the mod's resource pack
+# from its options as incompatible. It also covers a jar that spans several formats.
 mod.pack_supported = ""
 
 # mod.mc_compat and mod.loader_compat go into fabric.mod.json / mods.toml / neoforge.mods.toml
@@ -100,14 +103,15 @@ deps.neo_loader = "21.10.64"
 mod.pack_format = 81
 
 [fabric."1.21.8"]
-# 1.21.6 reads data pack format 80, 1.21.7 - 1.21.8 read 81
-mod.pack_supported = "[80, 81]"
+# 1.21.6 reads data pack format 80 and resource pack format 63, 1.21.7 - 1.21.8 read 81 and 64
+mod.pack_supported = "[63, 81]"
 mod.mc_releases = ["1.21.6", "1.21.7", "1.21.8"]
 mod.mc_compat = ">=1.21.6 <=1.21.8"
 mod.loader_compat = ">=0.15"
 deps.fabric_api = "0.136.1+1.21.8"
 
 [neoforge."1.21.8"]
+mod.pack_supported = "[64, 81]"
 mod.mc_compat = "[1.21.7,1.21.8]"
 mod.mc_releases = ["1.21.7", "1.21.8"]
 mod.loader_compat = "[21.7,)"
@@ -116,6 +120,7 @@ deps.neo_loader = "21.8.57"
 ["1.21.5"]
 mod.mc_releases = ["1.21.5"]
 mod.pack_format = 71
+mod.pack_supported = "[55, 71]"
 
 [fabric."1.21.5"]
 mod.mc_compat = "1.21.5"
@@ -130,6 +135,7 @@ deps.neo_loader = "21.5.101"
 ["1.21.4"]
 mod.mc_releases = ["1.21.4"]
 mod.pack_format = 61
+mod.pack_supported = "[46, 61]"
 
 [fabric."1.21.4"]
 mod.mc_compat = "1.21.4"
@@ -144,6 +150,7 @@ deps.neo_loader = "21.4.161"
 ["1.21.3"]
 mod.mc_releases = ["1.21.2", "1.21.3"]
 mod.pack_format = 57
+mod.pack_supported = "[42, 57]"
 
 [fabric."1.21.3"]
 mod.mc_compat = ">=1.21.2 <=1.21.3"
@@ -157,6 +164,7 @@ deps.neo_loader = "21.3.100"
 
 ["1.21.1"]
 mod.pack_format = 48
+mod.pack_supported = "[34, 48]"
 
 [fabric."1.21.1"]
 mod.mc_releases = ["1.21", "1.21.1"]
@@ -175,6 +183,7 @@ deps.neo_loader = "21.1.267"
 mod.fml_compat = "[3,)"
 mod.mc_releases = ["1.20.5", "1.20.6"]
 mod.pack_format = 41
+mod.pack_supported = "[32, 41]"
 
 [fabric."1.20.6"]
 mod.mc_compat = ">=1.20.5 <=1.20.6"
@@ -191,6 +200,7 @@ mod.fml_compat = "[2,)"
 # 1.20.4 is a hotfix of 1.20.3 (same protocol)
 mod.mc_releases = ["1.20.3", "1.20.4"]
 mod.pack_format = 26
+mod.pack_supported = "[22, 26]"
 
 [fabric."1.20.4"]
 mod.mc_compat = ">=1.20.3 <=1.20.4"

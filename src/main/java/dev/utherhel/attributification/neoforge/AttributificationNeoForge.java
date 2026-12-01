@@ -41,6 +41,9 @@ public final class AttributificationNeoForge {
         // Register event handlers on the NeoForge event bus (not mod bus)
         NeoForge.EVENT_BUS.register(AttributificationNeoForgeEvents.class);
         NeoForge.EVENT_BUS.register(this);
+        // The editor's reload and write-limit state belongs to one server (single player starts one per world)
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.server.ServerStoppedEvent event) ->
+            dev.utherhel.attributification.gui.MappingFileService.onServerStopped());
 
         // Register GUI event handlers on the mod event bus
         modEventBus.register(AttributificationPayloadHandler.class);

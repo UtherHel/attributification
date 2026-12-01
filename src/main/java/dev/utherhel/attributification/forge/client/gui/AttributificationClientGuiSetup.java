@@ -22,6 +22,8 @@ import net.neoforged.api.distmarker.OnlyIn;
 @OnlyIn(Dist.CLIENT)
 public final class AttributificationClientGuiSetup {
 
+    private static volatile boolean integratedServerRunning;
+
     private AttributificationClientGuiSetup() {}
 
     // A server without the mod may be joined (acceptMissingOr): nothing is sent to it
@@ -74,7 +76,30 @@ public final class AttributificationClientGuiSetup {
         AttributificationPayloadHandler.opResultHandler = r ->
             MappingsScreen.deliverOpResult(r.op(), r.fileId(), r.ok(), r.messageKey());
 
-        // the server's mappings and the editor's state stop applying when the client leaves the server
+        // the server's mappings and the editor's state stop applying when the client leaves the server. In
+        // single player the integrated server shares the loaded mappings and still runs (saving) when the
+        // client logs out: they are dropped once it has stopped, a remote server's right away
+        //? if forge {
+        /^net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            (net.minecraftforge.event.server.ServerStartingEvent e) -> {
+        ^///?} else {
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+            (net.neoforged.neoforge.event.server.ServerStartingEvent e) -> {
+        //?}
+                if (!e.getServer().isDedicatedServer()) integratedServerRunning = true;
+            });
+        //? if forge {
+        /^net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
+            (net.minecraftforge.event.server.ServerStoppedEvent e) -> {
+        ^///?} else {
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+            (net.neoforged.neoforge.event.server.ServerStoppedEvent e) -> {
+        //?}
+                if (e.getServer().isDedicatedServer()) return;
+                integratedServerRunning = false;
+                net.minecraft.client.Minecraft.getInstance().execute(
+                    dev.utherhel.attributification.attribute.MappingSync::resetClient);
+            });
         //? if forge {
         /^net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
             (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
@@ -82,7 +107,7 @@ public final class AttributificationClientGuiSetup {
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
             (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
         //?}
-                dev.utherhel.attributification.attribute.MappingSync.resetClient();
+                if (!integratedServerRunning) dev.utherhel.attributification.attribute.MappingSync.resetClient();
                 MappingsScreen.resetClientState();
             });
     }

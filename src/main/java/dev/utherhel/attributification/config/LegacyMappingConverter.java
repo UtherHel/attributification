@@ -386,9 +386,14 @@ public final class LegacyMappingConverter {
         return e != null && e.isJsonPrimitive() ? e.getAsString() : def;
     }
 
+    /** A number of the entry; NaN or Infinity (the lenient parser reads them) throws, so the entry is skipped. */
     private static double getDouble(JsonObject obj, String key, double def) {
         JsonElement e = obj.get(key);
-        return e != null && !e.isJsonNull() ? e.getAsDouble() : def;
+        double value = e != null && !e.isJsonNull() ? e.getAsDouble() : def;
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("'" + key + "' is " + value + ", not a finite number");
+        }
+        return value;
     }
 
     private static boolean getBool(JsonObject obj, String key) {

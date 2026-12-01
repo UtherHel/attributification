@@ -211,9 +211,18 @@ public final class AttributificationPayloadHandler {
             return;
         }
 
-        // The world copy wins over the built-in resource; a missing file opens as an empty one
-        Optional<String> content = MappingFileService.readFile(server, id);
-        sendTo(player, new MappingFileContentPayload(id, content.orElse(MappingFileService.EMPTY_FILE)));
+        // The world copy wins over the built-in resource. Only a missing file opens as an empty one: a file that
+        // is too large or unreadable is refused, since saving an empty editor would replace it
+        MappingFileService.Read read = MappingFileService.read(server, id);
+        MappingFileService.Result result = read.result();
+        if (result.ok()) {
+            sendTo(player, new MappingFileContentPayload(id, read.content()));
+        } else if (result.status() == MappingFileService.Status.NOT_FOUND) {
+            sendTo(player, new MappingFileContentPayload(id, MappingFileService.EMPTY_FILE));
+        } else {
+            sendResult(player, OP_READ, id, false, result.messageKey());
+            return;
+        }
         sendResult(player, OP_READ, id, true, "");
     }
 
@@ -224,7 +233,7 @@ public final class AttributificationPayloadHandler {
         MinecraftServer server = player.getServer();
         if (server == null) return;
         if (!MappingFileService.tryAcquireWrite(player)) {
-            reportWrite(player, OP_SAVE, requested, false, MappingFileService.KEY_RATE_LIMITED);
+            reportWrite(player, OP_SAVE, safeId(requested), false, MappingFileService.KEY_RATE_LIMITED);
             return;
         }
 
@@ -240,7 +249,7 @@ public final class AttributificationPayloadHandler {
         MinecraftServer server = player.getServer();
         if (server == null) return;
         if (!MappingFileService.tryAcquireWrite(player)) {
-            reportWrite(player, OP_DELETE, requested, false, MappingFileService.KEY_RATE_LIMITED);
+            reportWrite(player, OP_DELETE, safeId(requested), false, MappingFileService.KEY_RATE_LIMITED);
             return;
         }
 
@@ -296,11 +305,17 @@ public final class AttributificationPayloadHandler {
         if (player == null) return null;
         if (AdminGate.isAllowed(player)) return player;
         if (isWrite(op)) {
-            reportWrite(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
+            reportWrite(player, op, safeId(fileId), false, MappingFileService.KEY_NO_PERMISSION);
         } else {
-            sendResult(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
+            sendResult(player, op, safeId(fileId), false, MappingFileService.KEY_NO_PERMISSION);
         }
         return null;
+    }
+
+    // The id to echo back: the valid form of what the client sent, or "" when it is not a valid id
+    private static String safeId(String raw) {
+        String id = MappingFileNames.toValidId(raw);
+        return id == null ? "" : id;
     }
 
     private static boolean isWrite(String op) {

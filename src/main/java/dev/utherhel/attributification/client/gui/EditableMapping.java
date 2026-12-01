@@ -6,6 +6,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.utherhel.attributification.attribute.CompiledMapping;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -79,9 +80,11 @@ final class EditableMapping {
             );
         }
 
+        // Every spelling the loader accepts (full_replacement, FullReplacement, ...): CompiledMapping.canonical
         static Mode byId(String id) {
+            String canonical = CompiledMapping.canonical(id, CompiledMapping.MODES);
             for (Mode m : values()) {
-                if (m.id.equalsIgnoreCase(id)) return m;
+                if (m.id.equals(canonical)) return m;
             }
             return BIDIRECTIONAL;
         }
@@ -99,8 +102,9 @@ final class EditableMapping {
         }
 
         static OpConversion byId(String id) {
+            String canonical = CompiledMapping.canonical(id, CompiledMapping.OPERATIONS);
             for (OpConversion o : values()) {
-                if (o.name().equalsIgnoreCase(id)) return o;
+                if (o.name().equals(canonical)) return o;
             }
             return DEFAULT;
         }
@@ -211,10 +215,28 @@ final class EditableMapping {
         return numberProblem(equivalence, conversionEquivalence, subtractValue);
     }
 
+    // Why the server would skip this entry: an attribute ID it cannot read, then the numbers; null if none
+    Component problem() {
+        Component ids = idProblem();
+        return ids != null ? ids : numberProblem();
+    }
+
+    // The first ID that is not a valid 'namespace:path' for the loader (CompiledMapping.isValidId), or null
+    Component idProblem() {
+        for (List<String> ids : List.of(sources, targets, exclude)) {
+            for (String id : clean(ids)) {
+                if (!CompiledMapping.isValidId(id)) {
+                    return Component.translatable("gui.attributification.mappings.invalid.id", id);
+                }
+            }
+        }
+        return null;
+    }
+
     /**
      * The numeric checks of {@code MappingLoader}: every value must be a finite
-     * number, and the divisor ({@code conversionEquivalence}, or
-     * {@code equivalence} when that is 0) must not be 0.
+     * number, and {@code equivalence} must not be 0 (whatever
+     * {@code conversionEquivalence} holds).
      */
     static Component numberProblem(
         double equivalence,
@@ -230,12 +252,9 @@ final class EditableMapping {
                 "gui.attributification.mappings.invalid.number"
             );
         }
-        double divisor = conversionEquivalence != 0.0
-            ? conversionEquivalence
-            : equivalence;
-        if (divisor == 0.0) {
+        if (equivalence == 0.0) {
             return Component.translatable(
-                "gui.attributification.mappings.invalid.divisor_zero"
+                "gui.attributification.mappings.invalid.equivalence_zero"
             );
         }
         return null;
@@ -330,8 +349,8 @@ final class EditableMapping {
         m.targets.clear();
         m.raw = obj.deepCopy();
 
-        readIds(obj, "sources", "source", m.sources);
-        readIds(obj, "targets", "target", m.targets);
+        readIds(obj, "sources", "source", false, m.sources);
+        readIds(obj, "targets", "target", true, m.targets);
         readArray(obj, "exclude", m.exclude);
 
         if (m.sources.isEmpty()) m.sources.add("");
@@ -349,18 +368,25 @@ final class EditableMapping {
 
     /**
      * Reads both the array form ({@code sources}) and the single-string form
-     * ({@code source}), splitting the latter on commas like the loader does.
+     * ({@code source}); like the loader, only {@code target} is split on commas.
      */
     private static void readIds(
         JsonObject obj,
         String arrayKey,
         String singleKey,
+        boolean commaSeparated,
         List<String> out
     ) {
         readArray(obj, arrayKey, out);
-        String single = readString(obj, singleKey, "");
-        if (!single.isEmpty()) {
-            for (String part : single.split(",")) {
+        // The single key may hold an array too (MappingLoader.readIds reads both)
+        List<String> single = new ArrayList<>();
+        if (obj.get(singleKey) instanceof JsonArray) {
+            readArray(obj, singleKey, single);
+        } else {
+            single.add(readString(obj, singleKey, ""));
+        }
+        for (String value : single) {
+            for (String part : commaSeparated ? value.split(",") : new String[] {value}) {
                 String trimmed = part.trim();
                 if (!trimmed.isEmpty()) out.add(trimmed);
             }
@@ -528,6 +554,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.utherhel.attributification.attribute.CompiledMapping;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -594,9 +621,11 @@ final class EditableMapping {
             );
         }
 
+        // Every spelling the loader accepts (full_replacement, FullReplacement, ...): CompiledMapping.canonical
         static Mode byId(String id) {
+            String canonical = CompiledMapping.canonical(id, CompiledMapping.MODES);
             for (Mode m : values()) {
-                if (m.id.equalsIgnoreCase(id)) return m;
+                if (m.id.equals(canonical)) return m;
             }
             return BIDIRECTIONAL;
         }
@@ -614,8 +643,9 @@ final class EditableMapping {
         }
 
         static OpConversion byId(String id) {
+            String canonical = CompiledMapping.canonical(id, CompiledMapping.OPERATIONS);
             for (OpConversion o : values()) {
-                if (o.name().equalsIgnoreCase(id)) return o;
+                if (o.name().equals(canonical)) return o;
             }
             return DEFAULT;
         }
@@ -726,10 +756,28 @@ final class EditableMapping {
         return numberProblem(equivalence, conversionEquivalence, subtractValue);
     }
 
+    // Why the server would skip this entry: an attribute ID it cannot read, then the numbers; null if none
+    Component problem() {
+        Component ids = idProblem();
+        return ids != null ? ids : numberProblem();
+    }
+
+    // The first ID that is not a valid 'namespace:path' for the loader (CompiledMapping.isValidId), or null
+    Component idProblem() {
+        for (List<String> ids : List.of(sources, targets, exclude)) {
+            for (String id : clean(ids)) {
+                if (!CompiledMapping.isValidId(id)) {
+                    return Component.translatable("gui.attributification.mappings.invalid.id", id);
+                }
+            }
+        }
+        return null;
+    }
+
     /^*
      * The numeric checks of {@code MappingLoader}: every value must be a finite
-     * number, and the divisor ({@code conversionEquivalence}, or
-     * {@code equivalence} when that is 0) must not be 0.
+     * number, and {@code equivalence} must not be 0 (whatever
+     * {@code conversionEquivalence} holds).
      ^/
     static Component numberProblem(
         double equivalence,
@@ -745,12 +793,9 @@ final class EditableMapping {
                 "gui.attributification.mappings.invalid.number"
             );
         }
-        double divisor = conversionEquivalence != 0.0
-            ? conversionEquivalence
-            : equivalence;
-        if (divisor == 0.0) {
+        if (equivalence == 0.0) {
             return Component.translatable(
-                "gui.attributification.mappings.invalid.divisor_zero"
+                "gui.attributification.mappings.invalid.equivalence_zero"
             );
         }
         return null;
@@ -845,8 +890,8 @@ final class EditableMapping {
         m.targets.clear();
         m.raw = obj.deepCopy();
 
-        readIds(obj, "sources", "source", m.sources);
-        readIds(obj, "targets", "target", m.targets);
+        readIds(obj, "sources", "source", false, m.sources);
+        readIds(obj, "targets", "target", true, m.targets);
         readArray(obj, "exclude", m.exclude);
 
         if (m.sources.isEmpty()) m.sources.add("");
@@ -864,18 +909,25 @@ final class EditableMapping {
 
     /^*
      * Reads both the array form ({@code sources}) and the single-string form
-     * ({@code source}), splitting the latter on commas like the loader does.
+     * ({@code source}); like the loader, only {@code target} is split on commas.
      ^/
     private static void readIds(
         JsonObject obj,
         String arrayKey,
         String singleKey,
+        boolean commaSeparated,
         List<String> out
     ) {
         readArray(obj, arrayKey, out);
-        String single = readString(obj, singleKey, "");
-        if (!single.isEmpty()) {
-            for (String part : single.split(",")) {
+        // The single key may hold an array too (MappingLoader.readIds reads both)
+        List<String> single = new ArrayList<>();
+        if (obj.get(singleKey) instanceof JsonArray) {
+            readArray(obj, singleKey, single);
+        } else {
+            single.add(readString(obj, singleKey, ""));
+        }
+        for (String value : single) {
+            for (String part : commaSeparated ? value.split(",") : new String[] {value}) {
                 String trimmed = part.trim();
                 if (!trimmed.isEmpty()) out.add(trimmed);
             }

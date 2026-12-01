@@ -29,6 +29,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 ^///?}
 public final class AttributificationClientGuiSetup {
 
+    private static volatile boolean integratedServerRunning;
+
     private AttributificationClientGuiSetup() {}
 
     // The channel is optional: a server without the mod does not have it, so nothing is sent there
@@ -44,10 +46,24 @@ public final class AttributificationClientGuiSetup {
 
     @SubscribeEvent
     public static void onClientSetup(final FMLClientSetupEvent event) {
-        // the server's mappings and the editor's state stop applying when the client leaves the server
+        // the server's mappings and the editor's state stop applying when the client leaves the server. In
+        // single player the integrated server shares the loaded mappings and still runs (saving) when the
+        // client logs out: they are dropped once it has stopped, a remote server's right away
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+            (net.neoforged.neoforge.event.server.ServerStartingEvent e) -> {
+                if (!e.getServer().isDedicatedServer()) integratedServerRunning = true;
+            }
+        );
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+            (net.neoforged.neoforge.event.server.ServerStoppedEvent e) -> {
+                if (e.getServer().isDedicatedServer()) return;
+                integratedServerRunning = false;
+                Minecraft.getInstance().execute(dev.utherhel.attributification.attribute.MappingSync::resetClient);
+            }
+        );
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
             (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
-                dev.utherhel.attributification.attribute.MappingSync.resetClient();
+                if (!integratedServerRunning) dev.utherhel.attributification.attribute.MappingSync.resetClient();
                 MappingsScreen.resetClientState();
             }
         );

@@ -90,7 +90,10 @@ public final class AttributificationFabricPayloadHandler {
             currentServer = server;
             sendSync(handler.player, MappingSync.payload());
         });
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> currentServer = null);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            currentServer = null;
+            MappingFileService.onServerStopped();
+        });
         MappingSync.broadcaster = payload -> {
             MinecraftServer server = currentServer;
             if (server == null) return;
@@ -336,7 +339,10 @@ public final class AttributificationFabricPayloadHandler {
                 sendSync(handler.player, MappingSync.payload());
             }
         });
-        ServerLifecycleEvents.SERVER_STOPPED.register(server -> currentServer = null);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            currentServer = null;
+            MappingFileService.onServerStopped();
+        });
         MappingSync.broadcaster = payload -> {
             MinecraftServer server = currentServer;
             if (server == null) return;

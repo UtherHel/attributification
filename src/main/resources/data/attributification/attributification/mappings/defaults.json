@@ -156,7 +156,7 @@
         "attributeslib:arrow_damage",
         "apothic_attributes:arrow_damage"
       ],
-      "equivalence": 0.0,
+      "equivalence": 1.0,
       "conversionEquivalence": 100.0,
       "mode": "unidirectional",
       "subtractValue": 0.0,

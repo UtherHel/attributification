@@ -27,6 +27,21 @@
 - Removed unused modifier tracking that grew with every modifier added to a target attribute
 - Fix: tooltips of unidirectional mappings were not converted
 - Fix: the mapping editor refuses file names that would leave the data pack folder
+- Fix: loading an entity from a save could change its attribute base values
+- Fix: converted modifiers could stay on the target attribute after the source modifier was removed
+- Fix: setting the base value of a mapped source attribute (commands, other mods) now changes the target
+- Fix: modifiers added in any way (permanent, transient, by other mods) are converted, not only some of them
+- Fix: loops between mappings are always found and skipped, and the fallback target of a chained mapping is the right one
+- Fix: the default mapping for `ranged_weapon:damage` was skipped
+- Fix (Fabric): the client no longer removes the mod's resource pack from its options as incompatible
+- Mapping editor: files and the world data pack have size limits, saved files must be valid mapping JSON, saves per player are rate limited, file contents are unpacked only after the permission check, and Windows reserved names (`con`, `nul`, ...) are refused
+- Mapping editor: the server answers every open, save, delete and convert with the result or the reason it failed; a file that is too large or unreadable is refused instead of opening empty
+- Mapping editor: asks before discarding or deleting, and checks the input like the server does (attribute IDs, numbers, equivalence 0); every `mode` / `operationConversion` spelling the loader accepts is kept
+- Mapping editor: a file saved in a new namespace takes effect without `/reload`
+- NeoForge: the network channel is optional and Forge accepts clients without the mod, so players without it can join
+- The converter of 2.0.x mappings skips an entry with an invalid number (with a warning) instead of failing the whole file
+- Data pack `config.json` files apply in data pack order
+- Building from source: `publishMods` is a dry run unless `-Ppublish.real=true` is given
 - Russian translation
 
 ### 2.0.5
