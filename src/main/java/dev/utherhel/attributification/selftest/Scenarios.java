@@ -308,6 +308,14 @@ final class Scenarios {
         String target = UNREGISTERED;
         CompiledMapping m = new CompiledMapping(List.of(source), List.of(target), List.of(), 1.0, 0.0, mode, 0.0, "DEFAULT");
         return withExtraMapping(m.toEntry(), () -> {
+            // The mapping must be in force (not merely ignored): the source is unified, it has a mapping, and
+            // no target can be created, so the 2.1.1 fallback is what keeps it a plain attribute
+            AttributeUnifier u = Attributifaction.getAttributeUnifier();
+            if (u == null || !u.shouldUnify(source)) return mode + ": the scene's mapping of " + source + " is not published";
+            dev.utherhel.attributification.util.AttributeRedirects.Decision d =
+                dev.utherhel.attributification.util.AttributeRedirects.decision(Attributes.ATTACK_DAMAGE);
+            if (d.mapping() == null) return mode + ": " + source + " has no mapping decision";
+            if (d.creates() || d.target() != null) return mode + ": " + source + " resolved a target for " + target;
             LivingEntity z = Probe.living(srv, ZOMBIE_M);
             if (!z.getAttributes().hasAttribute(Attributes.ATTACK_DAMAGE)) return mode + ": hasAttribute(" + source + ") is false";
             if (z.getAttribute(Attributes.ATTACK_DAMAGE) == null) return mode + ": getAttribute(" + source + ") is null";
@@ -364,6 +372,60 @@ final class Scenarios {
                 String r = near("flying_speed base loaded from the summon NBT", z.getAttributeBaseValue(Attributes.FLYING_SPEED), 26);
                 return r != null ? r : near("attack_damage = (26 - 10) x 0.5 after the load", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 8);
             }))
+            .check("existing_modifiers_move_to_created", srv -> {
+                // modifiers already on the source (added before the mapping, e.g. before a /reload) move to the
+                // created target, converted: base 20 + (2 + 1) / 0.5 = 26, the source still reads (26 - 10) x 0.5 = 8
+                LivingEntity z = createZombie(srv, "");
+                z.getAttribute(Attributes.ATTACK_DAMAGE).addTransientModifier(TestCompat.modifier("ct_old_t", 2, false));
+                z.getAttribute(Attributes.ATTACK_DAMAGE).addPermanentModifier(TestCompat.modifier("ct_old_p", 1, false));
+                return withExtraMapping(createMapping("bidirectional"), () -> {
+                    String r = near("attack_damage (5 + 2 + 1) when flying_speed is created", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 8);
+                    if (r != null) return r;
+                    if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "no flying_speed after reading attack_damage";
+                    r = near("created flying_speed with the moved modifiers (20 + 3 / 0.5)", z.getAttributeValue(Attributes.FLYING_SPEED), 26);
+                    return r != null ? r : near("attack_damage after the move", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 8);
+                });
+            })
+            .check("target_lookup_creates_target", srv -> {
+                LivingEntity z = createZombie(srv, "");
+                return withExtraMapping(createMapping("bidirectional"), () -> {
+                    // the target is looked up first, the source never
+                    if (z.getAttribute(Attributes.FLYING_SPEED) == null) return "getAttribute(flying_speed) did not create it";
+                    return near("flying_speed base created on its own lookup (5 / 0.5 + 10)", z.getAttributeBaseValue(Attributes.FLYING_SPEED), 20);
+                });
+            })
+            .check("created_target_loads_into_fresh_map", srv -> {
+                LivingEntity z = createZombie(srv, "");
+                return withExtraMapping(createMapping("bidirectional"), () -> {
+                    net.minecraft.world.entity.ai.attributes.AttributeInstance t = z.getAttribute(Attributes.FLYING_SPEED);
+                    if (t == null) return "flying_speed was not created";
+                    t.setBaseValue(26);
+                    t.addPermanentModifier(TestCompat.modifier("ct_fresh", 3, false));
+                    Object saved = saveMap(z.getAttributes());
+                    net.minecraft.world.entity.ai.attributes.AttributeMap fresh = freshMap(z);
+                    loadMap(fresh, saved);
+                    String r = near("flying_speed base in a fresh map", fresh.getBaseValue(Attributes.FLYING_SPEED), 26);
+                    if (r != null) return r;
+                    r = near("flying_speed in a fresh map (26 + its permanent +3)", fresh.getValue(Attributes.FLYING_SPEED), 29);
+                    return r != null ? r : near("attack_damage in a fresh map ((29 - 10) x 0.5)", fresh.getValue(Attributes.ATTACK_DAMAGE), 9.5);
+                });
+            })
+            .check("old_save_migrates_to_created", srv -> {
+                // saved by 2.1.1 or before the mapping: only the source's record (base 6, permanent +2), no target
+                LivingEntity z = createZombie(srv, "");
+                net.minecraft.world.entity.ai.attributes.AttributeMap old = freshMap(z);
+                old.getInstance(Attributes.ATTACK_DAMAGE).setBaseValue(6);
+                old.getInstance(Attributes.ATTACK_DAMAGE).addPermanentModifier(TestCompat.modifier("ct_legacy", 2, false));
+                Object saved = saveMap(old);
+                return withExtraMapping(createMapping("bidirectional"), () -> {
+                    net.minecraft.world.entity.ai.attributes.AttributeMap fresh = freshMap(z);
+                    loadMap(fresh, saved);
+                    String r = near("migrated flying_speed base (6 / 0.5 + 10)", fresh.getBaseValue(Attributes.FLYING_SPEED), 22);
+                    if (r != null) return r;
+                    r = near("migrated flying_speed (22 + 2 / 0.5)", fresh.getValue(Attributes.FLYING_SPEED), 26);
+                    return r != null ? r : near("attack_damage after the migration (6 + 2)", fresh.getValue(Attributes.ATTACK_DAMAGE), 8);
+                });
+            })
             .check("no_source_no_target", srv -> {
                 LivingEntity z = createZombie(srv, "");
                 if (z.getAttributes().hasAttribute(Attributes.LUCK)) return "the zombie has luck; the check needs a source it lacks";
@@ -440,6 +502,32 @@ final class Scenarios {
         //?} else {
         /*return Attributes.FLYING_SPEED.getDefaultValue();
         *///?}
+    }
+
+    /** A new attribute map of this entity's type, as a freshly loaded entity has before its saved attributes are read. */
+    @SuppressWarnings("unchecked")
+    static net.minecraft.world.entity.ai.attributes.AttributeMap freshMap(LivingEntity like) {
+        return new net.minecraft.world.entity.ai.attributes.AttributeMap(net.minecraft.world.entity.ai.attributes.DefaultAttributes.getSupplier(
+            (net.minecraft.world.entity.EntityType<? extends LivingEntity>) like.getType()));
+    }
+
+    /** The map's saved attributes, as an entity save writes them. */
+    static Object saveMap(net.minecraft.world.entity.ai.attributes.AttributeMap map) {
+        //? if >=1.21.6 {
+        /*return map.pack();
+        *///?} else {
+        return map.save();
+        //?}
+    }
+
+    /** Loads attributes saved by {@link #saveMap}, as an entity load reads them. */
+    @SuppressWarnings("unchecked")
+    static void loadMap(net.minecraft.world.entity.ai.attributes.AttributeMap map, Object saved) {
+        //? if >=1.21.6 {
+        /*map.apply((List<net.minecraft.world.entity.ai.attributes.AttributeInstance.Packed>) saved);
+        *///?} else {
+        map.load((net.minecraft.nbt.ListTag) saved);
+        //?}
     }
 
     /** Adds +2 through getAttribute(source): the created target gets +4 ({@code targetValue}), the source reads {@code sourceValue}. */
