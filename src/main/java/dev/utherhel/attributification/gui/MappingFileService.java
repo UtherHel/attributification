@@ -1,6 +1,5 @@
 package dev.utherhel.attributification.gui;
 
-import com.google.gson.JsonObject;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import dev.utherhel.attributification.AttributificationLogger;
@@ -275,27 +274,21 @@ public final class MappingFileService {
 
     /**
      * Converts the Fzzy Config mappings of {@code configDir} into {@code attributification/legacy_converted.json}
-     * of the world pack ({@code legacy_converted_2.json} and so on when it exists: nothing is overwritten).
+     * of the world pack. An existing file of that name is extended by {@link LegacyMappingConverter#convertAndSave}:
+     * mappings already in it are not added twice, nothing is overwritten.
      */
     public static Result convertLegacy(MinecraftServer server, Path configDir) {
         if (countLegacy(configDir) <= 0) {
             return fail(Status.NOT_FOUND, "");
         }
-        String id = null;
-        for (int i = 1; i <= 99 && id == null; i++) {
-            String candidate = MappingFileNames.defaultId(
-                LEGACY_OUTPUT + (i == 1 ? "" : "_" + i) + MappingFileNames.EXTENSION);
-            if (!Files.exists(worldFilePath(server, candidate), LinkOption.NOFOLLOW_LINKS)) {
-                id = candidate;
-            }
-        }
-        if (id == null) {
-            return fail(Status.IO_ERROR, "");
-        }
+        String id = MappingFileNames.defaultId(LEGACY_OUTPUT + MappingFileNames.EXTENSION);
         Path file = worldFilePath(server, id);
         int count;
         try {
-            if (listWorldFileIds(server).size() >= MAX_PACK_FILES) {
+            if (Files.isSymbolicLink(file)) {
+                return fail(Status.IO_ERROR, id);
+            }
+            if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS) && listWorldFileIds(server).size() >= MAX_PACK_FILES) {
                 return fail(Status.TOO_LARGE, id);
             }
             ensureWorldDatapackMeta(server);
@@ -315,7 +308,7 @@ public final class MappingFileService {
             // convertAndSave logged why; the legacy file stays where it was
             return fail(Status.IO_ERROR, id);
         }
-        AttributificationLogger.info("Converted " + count + " legacy mappings");
+        AttributificationLogger.info(id + " now holds " + count + " converted legacy mappings");
         return applyChanges(server) ? ok(id, KEY_CONVERTED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
@@ -501,17 +494,12 @@ public final class MappingFileService {
     }
 
     /**
-     * Writes {@code pack.mcmeta} of the world pack if it is missing: without it the folder is not a datapack
-     * and nothing the editor saves would load.
+     * Makes {@code pack.mcmeta} of the world pack fit the running game ({@link DatapackMeta#ensure}): without it
+     * the folder is not a datapack and nothing the editor saves would load, and an outdated {@code pack_format}
+     * (the world was opened in another Minecraft version) is updated.
      */
     public static void ensureWorldDatapackMeta(MinecraftServer server) throws IOException {
-        Path root = worldDatapackRoot(server);
-        Path meta = root.resolve("pack.mcmeta");
-        if (Files.exists(meta, LinkOption.NOFOLLOW_LINKS)) return;
-        Files.createDirectories(root);
-        JsonObject json = new JsonObject();
-        json.add("pack", DatapackMeta.worldPack("Attributification GUI mappings"));
-        Files.writeString(meta, json.toString(), StandardCharsets.UTF_8);
+        DatapackMeta.ensure(worldDatapackRoot(server), "Attributification GUI mappings");
     }
 
     /** Whether {@code path} (or its nearest existing parent) really is inside the world pack, links resolved. */

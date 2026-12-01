@@ -10,7 +10,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 import static net.minecraft.commands.Commands.literal;
 
@@ -39,11 +38,11 @@ public final class AttributificationCommand {
                                         source.sendFailure(Component.translatable("command.attributification.gui.player_only"));
                                         return 0;
                                     }
-                                    if (!player.connection.hasChannel(OpenGuiPayload.ID)) {
+                                    if (!AttributificationPayloadHandler.canUseEditor(player)) {
                                         source.sendFailure(Component.translatable("command.attributification.gui.client_missing"));
                                         return 0;
                                     }
-                                    PacketDistributor.sendToPlayer(player, new OpenGuiPayload());
+                                    AttributificationPayloadHandler.sendTo(player, new OpenGuiPayload());
                                     source.sendSuccess(
                                             () -> Component.translatable("command.attributification.gui.opening"),
                                             false

@@ -21,7 +21,6 @@ import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import dev.utherhel.attributification.attribute.MappingSync;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 @Mod(Attributifaction.MOD_ID)
@@ -53,31 +52,20 @@ public final class AttributificationNeoForge {
             server.execute(() -> {
                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                     // the channel is optional: a client without the mod gets nothing
-                    if (player.connection.hasChannel(payload)) {
-                        PacketDistributor.sendToPlayer(player, payload);
-                    }
+                    AttributificationPayloadHandler.sendTo(player, payload);
                 }
             });
         };
     }
 
     /^*
-     * Captures the current ResourceManager so the GUI payload handler
-     * can resolve built-in datapack files and trigger reloads.
+     * A player joined: sends the server's mappings (a reload reaches everyone through MappingSync.broadcaster).
      ^/
     @SubscribeEvent
     public void onDatapackSync(OnDatapackSyncEvent event) {
-        AttributificationPayloadHandler.currentResourceManager = event
-            .getPlayerList()
-            .getServer()
-            .getResourceManager();
-        // a player joined: the server's mappings (a reload reaches everyone through MappingSync.broadcaster)
         ServerPlayer joined = event.getPlayer();
         if (joined != null) {
-            var payload = MappingSync.payload();
-            if (joined.connection.hasChannel(payload)) {
-                PacketDistributor.sendToPlayer(joined, payload);
-            }
+            AttributificationPayloadHandler.sendTo(joined, MappingSync.payload());
         }
     }
 

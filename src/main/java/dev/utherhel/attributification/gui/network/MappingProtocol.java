@@ -3,7 +3,7 @@ package dev.utherhel.attributification.gui.network;
 /**
  * Version of the editor and sync packets.
  * <p>
- * The version is part of every channel id ({@code attributification:save_mapping_file_v2}), so a client
+ * The version is part of every channel id ({@code attributification:save_mapping_file_v3}), so a client
  * and a server with different packet formats do not share the channels: the server sees that the client
  * cannot receive them ({@code canSend} is false), sends neither the editor nor the mappings sync and
  * tells the player why, instead of sending packets the other side would misread. Raise it whenever a
@@ -11,7 +11,9 @@ package dev.utherhel.attributification.gui.network;
  */
 public final class MappingProtocol {
 
-    public static final int VERSION = 2;
+    // 3: Save carries deflated JSON, the server reports every request (MappingOpResultPayload) and syncs its mappings.
+    // Forge and NeoForge use the same number as their channel version.
+    public static final int VERSION = 3;
 
     /** Longest file id or attribute id a packet may hold; longer ones are refused while decoding. */
     public static final int MAX_ID_LENGTH = 256;

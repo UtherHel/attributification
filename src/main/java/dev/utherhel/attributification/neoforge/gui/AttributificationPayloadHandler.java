@@ -14,7 +14,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.packs.resources.ResourceManager;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
@@ -35,24 +34,11 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
  ^/
 public final class AttributificationPayloadHandler {
 
-    // Operation names of MappingOpResultPayload
-    public static final String OP_LIST = "list";
-    public static final String OP_READ = "read";
-    public static final String OP_SAVE = "save";
-    public static final String OP_DELETE = "delete";
-    public static final String OP_CONVERT = "convert";
-    public static final String OP_ATTRIBUTES = "attributes";
-
-    private static final String RESULT_KEY = "gui.attributification.mappings.result.";
-    public static final String KEY_OK = RESULT_KEY + "ok";
-    public static final String KEY_NO_PERMISSION = RESULT_KEY + "no_permission";
-    public static final String KEY_RATE_LIMITED = RESULT_KEY + "rate_limited";
-    public static final String KEY_INVALID_NAME = RESULT_KEY + "invalid_name";
-
-    private static final String EMPTY_FILE = "{\n  \"mappings\": []\n}";
-
-    // Current resource manager, updated on datapack sync (set by AttributificationNeoForge)
-    public static volatile ResourceManager currentResourceManager;
+    // Operations and message keys: MappingOpResultPayload.OP_* and MappingFileService.KEY_*, the same on every loader
+    private static final String OP_READ = MappingOpResultPayload.OP_READ;
+    private static final String OP_SAVE = MappingOpResultPayload.OP_SAVE;
+    private static final String OP_DELETE = MappingOpResultPayload.OP_DELETE;
+    private static final String OP_CONVERT = MappingOpResultPayload.OP_CONVERT;
 
     // Client-bound payload callbacks — set by AttributificationClientGuiSetup (client only)
     public static volatile Consumer<OpenGuiPayload> onOpenGui;
@@ -70,11 +56,11 @@ public final class AttributificationPayloadHandler {
      ^/
     @SubscribeEvent
     public static void register(final RegisterPayloadHandlersEvent event) {
-        // 2: mapping files travel compressed, and the server sends its mappings to the clients.
+        // The editor and sync packet version (MappingProtocol), the same number as Fabric's channel ids.
         // Optional: a client or server without the mod can still connect.
         final var registrar = event
             .registrar(Attributifaction.MOD_ID)
-            .versioned("2")
+            .versioned(String.valueOf(MappingProtocol.VERSION))
             .optional();
 
         // ── Server → Client ────────────────────────────────────────────
@@ -170,9 +156,19 @@ public final class AttributificationPayloadHandler {
      * so a player without the mod does not). Use this for every server → client payload.
      ^/
     public static void sendTo(ServerPlayer player, CustomPacketPayload payload) {
-        if (player.connection != null && player.connection.hasChannel(payload)) {
+        if (player != null && player.connection != null && player.connection.hasChannel(payload)) {
             PacketDistributor.sendToPlayer(player, payload);
         }
+    }
+
+    /^*
+     * Whether {@code player}'s client speaks this version of the editor packets: a client without the mod or
+     * with another channel version (MappingProtocol) has neither channel. The editor must not open otherwise.
+     ^/
+    public static boolean canUseEditor(ServerPlayer player) {
+        return player != null && player.connection != null
+            && player.connection.hasChannel(OpenGuiPayload.ID)
+            && player.connection.hasChannel(MappingOpResultPayload.ID);
     }
 
     // ── Request: list the mapping files ─────────────────────────────────
@@ -182,13 +178,12 @@ public final class AttributificationPayloadHandler {
         final IPayloadContext context
     ) {
         runOnMain(context, () -> {
-            ServerPlayer player = allowedSender(context, OP_LIST, "");
+            ServerPlayer player = allowedSender(context, OP_READ, "");
             if (player == null) return;
             MinecraftServer server = player.level().getServer();
             if (server == null) return;
 
             sendFileList(player, server);
-            sendResult(player, OP_LIST, "", true, KEY_OK);
         });
     }
 
@@ -208,14 +203,14 @@ public final class AttributificationPayloadHandler {
             String id = MappingFileNames.toValidId(payload.fileName());
             if (id == null) {
                 AttributificationLogger.warn("Rejected mapping file id: " + requested);
-                sendResult(player, OP_READ, requested, false, KEY_INVALID_NAME);
+                sendResult(player, OP_READ, "", false, MappingFileService.KEY_INVALID_NAME);
                 return;
             }
 
             // The world copy wins over the built-in resource; a missing file opens as an empty one
             Optional<String> content = MappingFileService.readFile(server, id);
-            sendTo(player, new MappingFileContentPayload(id, content.orElse(EMPTY_FILE)));
-            sendResult(player, OP_READ, id, true, KEY_OK);
+            sendTo(player, new MappingFileContentPayload(id, content.orElse(MappingFileService.EMPTY_FILE)));
+            sendResult(player, OP_READ, id, true, "");
         });
     }
 
@@ -232,13 +227,12 @@ public final class AttributificationPayloadHandler {
             MinecraftServer server = player.level().getServer();
             if (server == null) return;
             if (!MappingFileService.tryAcquireWrite(player)) {
-                reportWrite(player, OP_SAVE, requested, false, KEY_RATE_LIMITED);
+                reportWrite(player, OP_SAVE, requested, false, MappingFileService.KEY_RATE_LIMITED);
                 return;
             }
 
-            // The file content is unpacked only after the operator check (JsonText)
-            String json = payload.jsonContent();
-            MappingFileService.Result result = MappingFileService.save(server, payload.fileName(), json);
+            // The file content is unpacked only after the operator check and the rate limit (JsonText)
+            MappingFileService.Result result = MappingFileService.saveCompressed(server, payload.fileName(), payload.compressedJson());
             reportWrite(player, OP_SAVE, requested, result);
         });
     }
@@ -256,7 +250,7 @@ public final class AttributificationPayloadHandler {
             MinecraftServer server = player.level().getServer();
             if (server == null) return;
             if (!MappingFileService.tryAcquireWrite(player)) {
-                reportWrite(player, OP_DELETE, requested, false, KEY_RATE_LIMITED);
+                reportWrite(player, OP_DELETE, requested, false, MappingFileService.KEY_RATE_LIMITED);
                 return;
             }
 
@@ -272,7 +266,7 @@ public final class AttributificationPayloadHandler {
         final IPayloadContext context
     ) {
         runOnMain(context, () -> {
-            ServerPlayer player = allowedSender(context, OP_ATTRIBUTES, "");
+            ServerPlayer player = allowedSender(context, OP_READ, "");
             if (player == null) return;
 
             List<String> attrs =
@@ -288,7 +282,6 @@ public final class AttributificationPayloadHandler {
             if (legacyCount > 0) {
                 sendTo(player, new LegacyMappingsFoundPayload(legacyCount));
             }
-            sendResult(player, OP_ATTRIBUTES, "", true, KEY_OK);
         });
     }
 
@@ -306,7 +299,7 @@ public final class AttributificationPayloadHandler {
 
             Path configDir = configDir();
             if (!MappingFileService.tryAcquireWrite(player)) {
-                reportWrite(player, OP_CONVERT, "", false, KEY_RATE_LIMITED);
+                reportWrite(player, OP_CONVERT, "", false, MappingFileService.KEY_RATE_LIMITED);
             } else {
                 MappingFileService.Result result = MappingFileService.convertLegacy(server, configDir);
                 reportWrite(player, OP_CONVERT, "", result);
@@ -329,9 +322,9 @@ public final class AttributificationPayloadHandler {
         if (!(context.player() instanceof ServerPlayer player)) return null;
         if (AdminGate.isAllowed(player)) return player;
         if (isWrite(op)) {
-            reportWrite(player, op, fileId, false, KEY_NO_PERMISSION);
+            reportWrite(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
         } else {
-            sendResult(player, op, fileId, false, KEY_NO_PERMISSION);
+            sendResult(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
         }
         return null;
     }

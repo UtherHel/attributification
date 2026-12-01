@@ -31,7 +31,6 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.packs.resources.ResourceManager;
 
 /**
  * Fabric side of the mapping editor's packets: registers them, checks {@link AdminGate} and hands every
@@ -164,13 +163,6 @@ public final class AttributificationFabricPayloadHandler {
     public static boolean canUseEditor(ServerPlayer player) {
         return ServerPlayNetworking.canSend(player, OpenGuiPayload.ID)
             && ServerPlayNetworking.canSend(player, MappingOpResultPayload.ID);
-    }
-
-    /**
-     * No longer needed: the handlers use the server's current resource manager. Kept only because the
-     * reload listener in {@code AttributificationFabric} still calls it.
-     */
-    public static void setResourceManager(ResourceManager manager) {
     }
 
     private static Path configDir() {

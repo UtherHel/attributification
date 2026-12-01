@@ -119,7 +119,7 @@
   "gui.attributification.mappings.saving": "Saving...",
   "gui.attributification.mappings.result.saved": "Saved %s",
   "gui.attributification.mappings.result.deleted": "Deleted %s",
-  "gui.attributification.mappings.result.converted": "Legacy mappings converted",
+  "gui.attributification.mappings.result.converted": "Legacy mappings converted into %s",
   "gui.attributification.mappings.result.invalid_name": "Invalid file name: %s",
   "gui.attributification.mappings.result.too_large": "%s is too large to save from the game",
   "gui.attributification.mappings.result.invalid_json": "%s is not a valid mappings file",
@@ -156,6 +156,6 @@
   "command.attributification.gui.saved": "Saved %s",
   "command.attributification.gui.invalid_name": "Invalid mapping file name: %s",
   "command.attributification.gui.deleted": "Deleted %s",
-  "command.attributification.gui.client_missing": "Attributification is not installed on your client, so the mappings editor cannot open",
+  "command.attributification.gui.client_missing": "Attributification is not installed on your client or its version does not match the server's, so the mappings editor cannot open",
   "command.attributification.gui.converted": "Converted %s legacy mappings"
 }

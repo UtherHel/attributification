@@ -8,6 +8,8 @@ import dev.utherhel.attributification.attribute.MappingSync;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.minecraft.client.Minecraft;
 
 @Entrypoint(Entrypoint.CLIENT)
 public final class AttributificationFabricClientGuiSetup
@@ -117,13 +119,25 @@ public final class AttributificationFabricClientGuiSetup
             SyncMappingsPayload.ID,
             (payload, context) -> context.client().execute(() -> MappingSync.apply(payload))
         );
+        // In single player the integrated server shares the loaded mappings and still runs (saving) when the
+        // client disconnects: they are dropped once it has stopped, a remote server's right away
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            if (!server.isDedicatedServer()) integratedServerRunning = true;
+        });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (server.isDedicatedServer()) return;
+            integratedServerRunning = false;
+            Minecraft.getInstance().execute(MappingSync::resetClient);
+        });
         ClientPlayConnectionEvents.DISCONNECT.register(
             (handler, client) -> client.execute(() -> {
-                MappingSync.resetClient();
+                if (!integratedServerRunning) MappingSync.resetClient();
                 MappingsScreen.resetClientState();
             })
         );
     }
+
+    private static volatile boolean integratedServerRunning;
 }
 //?}
 //? if fabric && <1.20.5 {
@@ -148,7 +162,9 @@ import dev.utherhel.attributification.attribute.MappingSync;
 import dev.utherhel.attributification.gui.network.SyncMappingsPayload;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
 
 @Environment(EnvType.CLIENT)
@@ -224,11 +240,23 @@ public final class AttributificationFabricClientGuiSetup implements ClientModIni
             SyncMappingsPayload payload = SyncMappingsPayload.decode(buf);
             client.execute(() -> MappingSync.apply(payload));
         });
+        // In single player the integrated server shares the loaded mappings and still runs (saving) when the
+        // client disconnects: they are dropped once it has stopped, a remote server's right away
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> {
+            if (!server.isDedicatedServer()) integratedServerRunning = true;
+        });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (server.isDedicatedServer()) return;
+            integratedServerRunning = false;
+            Minecraft.getInstance().execute(MappingSync::resetClient);
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
-            MappingSync.resetClient();
+            if (!integratedServerRunning) MappingSync.resetClient();
             MappingsScreen.resetClientState();
         }));
     }
+
+    private static volatile boolean integratedServerRunning;
 
     private static void sendToServer(Object payload) {
         FriendlyByteBuf buf = PacketByteBufs.create();

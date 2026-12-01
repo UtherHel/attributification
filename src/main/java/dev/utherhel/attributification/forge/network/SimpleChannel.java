@@ -63,6 +63,19 @@ public final class SimpleChannel {
         net.neoforged.neoforge.network.PacketDistributor.PLAYER.with(player).send(packet);
     }
 
+    // Forge's isRemotePresent: whether the player's client has every server -> client message of this channel
+    // (a client without the mod, or with another channel version, has none of them)
+    public boolean isRemotePresent(ServerPlayer player) {
+        if (player == null || player.connection == null) return false;
+        boolean any = false;
+        for (Message<?> message : messages) {
+            if (message.direction() != NetworkDirection.PLAY_TO_CLIENT) continue;
+            if (!player.connection.isConnected(message.id())) return false;
+            any = true;
+        }
+        return any;
+    }
+
     public <T> void sendToServer(T message) {
         net.neoforged.neoforge.network.PacketDistributor.SERVER.noArg().send(wrap(message));
     }

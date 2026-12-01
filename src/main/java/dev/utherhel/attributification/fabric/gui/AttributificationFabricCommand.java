@@ -24,8 +24,8 @@ public final class AttributificationFabricCommand {
                                 source.sendFailure(Component.translatable("command.attributification.gui.player_only"));
                                 return 0;
                             }
-                            // A client without the mod has no screen to open and would drop the unknown packet
-                            if (!ServerPlayNetworking.canSend(player, OpenGuiPayload.ID)) {
+                            // A client without the mod (or with other packet versions) has no screen to open
+                            if (!AttributificationFabricPayloadHandler.canUseEditor(player)) {
                                 source.sendFailure(Component.translatable("command.attributification.gui.client_missing"));
                                 return 0;
                             }
@@ -75,8 +75,8 @@ public final class AttributificationFabricCommand {
                             source.sendFailure(Component.translatable("command.attributification.gui.player_only"));
                             return 0;
                         }
-                        // A client without the mod has no screen to open and would drop the unknown packet
-                        if (!ServerPlayNetworking.canSend(player, OpenGuiPayload.ID)) {
+                        // A client without the mod (or with other packet versions) has no screen to open
+                        if (!AttributificationFabricPayloadHandler.canUseEditor(player)) {
                             source.sendFailure(Component.translatable("command.attributification.gui.client_missing"));
                             return 0;
                         }

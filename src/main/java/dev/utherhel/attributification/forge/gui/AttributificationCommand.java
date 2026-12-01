@@ -12,9 +12,7 @@ import net.minecraft.server.level.ServerPlayer;
 /^import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.network.PacketDistributor;
 ^///?} else {
-import dev.utherhel.attributification.forge.network.PacketDistributor;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -44,10 +42,7 @@ public final class AttributificationCommand {
                             source.sendFailure(Component.translatable("command.attributification.gui.client_missing"));
                             return 0;
                         }
-                        AttributificationPayloadHandler.CHANNEL.send(
-                            PacketDistributor.PLAYER.with(() -> player),
-                            new OpenGuiPayload()
-                        );
+                        AttributificationPayloadHandler.sendTo(player, new OpenGuiPayload());
                         source.sendSuccess(() ->
                             Component.translatable("command.attributification.gui.opening"), false);
                         return 1;
@@ -55,14 +50,9 @@ public final class AttributificationCommand {
         );
     }
 
-    // A client without the mod has no screen to open
+    // A client without the mod (or with another channel version) has no screen to open
     private static boolean clientHasMod(ServerPlayer player) {
-        //? if forge {
-        /^return AttributificationPayloadHandler.CHANNEL.isRemotePresent(player.connection.connection);
-        ^///?} else {
-        // The NeoForge 20.4 SimpleChannel shim (forge.network) cannot tell yet whether the client has the channel
-        return true;
-        //?}
+        return AttributificationPayloadHandler.clientHasChannel(player);
     }
 }
 *///?}

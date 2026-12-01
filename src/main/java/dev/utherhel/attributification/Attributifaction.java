@@ -17,7 +17,7 @@ public final class Attributifaction {
      * Incremented after every replacement of {@link #attributeUnifier}, once the new unifier is published.
      * Only written under {@link #RELOAD_LOCK}; read without locking.
      */
-    private static volatile int attributeUnifierVersion = 0;
+    private static volatile long attributeUnifierVersion = 0;
 
     /** Serializes init/reload: the server thread and the client thread can both reload in single player. */
     private static final Object RELOAD_LOCK = new Object();
@@ -128,7 +128,7 @@ public final class Attributifaction {
      * A monotonic counter, incremented on every replacement of the {@link AttributeUnifier} (init and each
      * reload), after the new unifier is visible through {@link #getAttributeUnifier()}.
      */
-    public static int getAttributeUnifierVersion() {
+    public static long getAttributeUnifierVersion() {
         return attributeUnifierVersion;
     }
 

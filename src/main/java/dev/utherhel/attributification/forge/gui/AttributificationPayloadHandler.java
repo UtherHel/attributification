@@ -13,6 +13,7 @@ import dev.utherhel.attributification.gui.network.LegacyMappingsFoundPayload;
 import dev.utherhel.attributification.gui.network.MappingFileContentPayload;
 import dev.utherhel.attributification.gui.network.MappingFilesListPayload;
 import dev.utherhel.attributification.gui.network.MappingOpResultPayload;
+import dev.utherhel.attributification.gui.network.MappingProtocol;
 import dev.utherhel.attributification.gui.network.OpenGuiPayload;
 import dev.utherhel.attributification.gui.network.RequestAttributesListPayload;
 import dev.utherhel.attributification.gui.network.RequestMappingFileContentPayload;
@@ -60,8 +61,8 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
  ^/
 public final class AttributificationPayloadHandler {
 
-    // 2: mapping files travel compressed, and the server sends its mappings to the clients
-    private static final String PROTOCOL_VERSION = "2";
+    // The editor and sync packet version (MappingProtocol), the same number as Fabric's channel ids
+    private static final String PROTOCOL_VERSION = String.valueOf(MappingProtocol.VERSION);
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
         .named(ResourceLocation.tryBuild(Attributifaction.MOD_ID, "main"))
@@ -85,21 +86,11 @@ public final class AttributificationPayloadHandler {
     private static final int MSG_CONVERT_LEGACY = 11;
     private static final int MSG_OP_RESULT = 12;
 
-    // Operation names of MappingOpResultPayload
-    public static final String OP_LIST = "list";
-    public static final String OP_READ = "read";
-    public static final String OP_SAVE = "save";
-    public static final String OP_DELETE = "delete";
-    public static final String OP_CONVERT = "convert";
-    public static final String OP_ATTRIBUTES = "attributes";
-
-    private static final String RESULT_KEY = "gui.attributification.mappings.result.";
-    public static final String KEY_OK = RESULT_KEY + "ok";
-    public static final String KEY_NO_PERMISSION = RESULT_KEY + "no_permission";
-    public static final String KEY_RATE_LIMITED = RESULT_KEY + "rate_limited";
-    public static final String KEY_INVALID_NAME = RESULT_KEY + "invalid_name";
-
-    private static final String EMPTY_FILE = "{\n  \"mappings\": []\n}";
+    // Operations and message keys: MappingOpResultPayload.OP_* and MappingFileService.KEY_*, the same on every loader
+    private static final String OP_READ = MappingOpResultPayload.OP_READ;
+    private static final String OP_SAVE = MappingOpResultPayload.OP_SAVE;
+    private static final String OP_DELETE = MappingOpResultPayload.OP_DELETE;
+    private static final String OP_CONVERT = MappingOpResultPayload.OP_CONVERT;
 
     // Client-side callbacks (set by AttributificationClientGuiSetup on client only)
     public static Runnable openGuiHandler = () -> {};
@@ -121,12 +112,21 @@ public final class AttributificationPayloadHandler {
      * does not). Use this for every server → client message.
      ^/
     public static void sendTo(ServerPlayer player, Object message) {
-        if (player == null) return;
-        //? if forge {
-        /^if (player.connection == null || !CHANNEL.isRemotePresent(player.connection.connection)) return;
-        ^///?}
-        // (on NeoForge 20.4 SimpleChannel.send itself checks the player's channel)
+        if (!clientHasChannel(player)) return;
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), message);
+    }
+
+    /^*
+     * Whether {@code player}'s client has this channel in this version: a client without the mod has not, and
+     * one with another version is refused at login (acceptMissingOr). The editor must not open otherwise.
+     ^/
+    public static boolean clientHasChannel(ServerPlayer player) {
+        if (player == null || player.connection == null) return false;
+        //? if forge {
+        /^return CHANNEL.isRemotePresent(player.connection.connection);
+        ^///?} else {
+        return CHANNEL.isRemotePresent(player);
+        //?}
     }
 
     public static void register() {
@@ -189,13 +189,12 @@ public final class AttributificationPayloadHandler {
     // ── Requests ────────────────────────────────────────────────────────
 
     private static void handleRequestFiles(ServerPlayer sender, RequestMappingFilesPayload msg) {
-        ServerPlayer player = allowedSender(sender, OP_LIST, "");
+        ServerPlayer player = allowedSender(sender, OP_READ, "");
         if (player == null) return;
         MinecraftServer server = player.getServer();
         if (server == null) return;
 
         sendFileList(player, server);
-        sendResult(player, OP_LIST, "", true, KEY_OK);
     }
 
     private static void handleRequestFileContent(ServerPlayer sender, RequestMappingFileContentPayload msg) {
@@ -208,14 +207,14 @@ public final class AttributificationPayloadHandler {
         String id = MappingFileNames.toValidId(msg.fileName());
         if (id == null) {
             AttributificationLogger.warn("Rejected mapping file id: " + requested);
-            sendResult(player, OP_READ, requested, false, KEY_INVALID_NAME);
+            sendResult(player, OP_READ, "", false, MappingFileService.KEY_INVALID_NAME);
             return;
         }
 
         // The world copy wins over the built-in resource; a missing file opens as an empty one
         Optional<String> content = MappingFileService.readFile(server, id);
-        sendTo(player, new MappingFileContentPayload(id, content.orElse(EMPTY_FILE)));
-        sendResult(player, OP_READ, id, true, KEY_OK);
+        sendTo(player, new MappingFileContentPayload(id, content.orElse(MappingFileService.EMPTY_FILE)));
+        sendResult(player, OP_READ, id, true, "");
     }
 
     private static void handleSaveFile(ServerPlayer sender, SaveMappingFilePayload msg) {
@@ -225,13 +224,12 @@ public final class AttributificationPayloadHandler {
         MinecraftServer server = player.getServer();
         if (server == null) return;
         if (!MappingFileService.tryAcquireWrite(player)) {
-            reportWrite(player, OP_SAVE, requested, false, KEY_RATE_LIMITED);
+            reportWrite(player, OP_SAVE, requested, false, MappingFileService.KEY_RATE_LIMITED);
             return;
         }
 
-        // The file content is unpacked only after the operator check (JsonText)
-        String json = msg.jsonContent();
-        MappingFileService.Result result = MappingFileService.save(server, msg.fileName(), json);
+        // The file content is unpacked only after the operator check and the rate limit (JsonText)
+        MappingFileService.Result result = MappingFileService.saveCompressed(server, msg.fileName(), msg.compressedJson());
         reportWrite(player, OP_SAVE, requested, result);
     }
 
@@ -242,7 +240,7 @@ public final class AttributificationPayloadHandler {
         MinecraftServer server = player.getServer();
         if (server == null) return;
         if (!MappingFileService.tryAcquireWrite(player)) {
-            reportWrite(player, OP_DELETE, requested, false, KEY_RATE_LIMITED);
+            reportWrite(player, OP_DELETE, requested, false, MappingFileService.KEY_RATE_LIMITED);
             return;
         }
 
@@ -251,7 +249,7 @@ public final class AttributificationPayloadHandler {
     }
 
     private static void handleRequestAttributes(ServerPlayer sender, RequestAttributesListPayload msg) {
-        ServerPlayer player = allowedSender(sender, OP_ATTRIBUTES, "");
+        ServerPlayer player = allowedSender(sender, OP_READ, "");
         if (player == null) return;
 
         List<String> attrs = net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.keySet()
@@ -266,7 +264,6 @@ public final class AttributificationPayloadHandler {
         if (legacyCount > 0) {
             sendTo(player, new LegacyMappingsFoundPayload(legacyCount));
         }
-        sendResult(player, OP_ATTRIBUTES, "", true, KEY_OK);
     }
 
     private static void handleConvertLegacy(ServerPlayer sender, ConvertLegacyMappingsPayload msg) {
@@ -277,7 +274,7 @@ public final class AttributificationPayloadHandler {
 
         Path configDir = FMLPaths.CONFIGDIR.get();
         if (!MappingFileService.tryAcquireWrite(player)) {
-            reportWrite(player, OP_CONVERT, "", false, KEY_RATE_LIMITED);
+            reportWrite(player, OP_CONVERT, "", false, MappingFileService.KEY_RATE_LIMITED);
         } else {
             MappingFileService.Result result = MappingFileService.convertLegacy(server, configDir);
             reportWrite(player, OP_CONVERT, "", result);
@@ -299,9 +296,9 @@ public final class AttributificationPayloadHandler {
         if (player == null) return null;
         if (AdminGate.isAllowed(player)) return player;
         if (isWrite(op)) {
-            reportWrite(player, op, fileId, false, KEY_NO_PERMISSION);
+            reportWrite(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
         } else {
-            sendResult(player, op, fileId, false, KEY_NO_PERMISSION);
+            sendResult(player, op, fileId, false, MappingFileService.KEY_NO_PERMISSION);
         }
         return null;
     }

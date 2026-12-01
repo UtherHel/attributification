@@ -53,12 +53,6 @@ public final class AttributificationFabric implements ModInitializer {
                 public void onResourceManagerReload(ResourceManager manager) {
                     fabricConfig.load();
                     MappingLoader.load(manager);
-                    //? if >=1.20.5 {
-                    // Capture ResourceManager for GUI file operations
-                    dev.utherhel.attributification.fabric.gui.AttributificationFabricPayloadHandler.setResourceManager(
-                        manager
-                    );
-                    //?}
                 }
             }
         );
