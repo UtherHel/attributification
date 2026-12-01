@@ -3,95 +3,144 @@ package dev.utherhel.attributification.mixin;
 //? if >=1.20.5 {
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.UUID;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Converts the values of modifiers redirected from a source attribute to its target
+ * Applies a source lookup to the (target) instance it returned: converts added modifiers and the base value,
+ * reports values in source units, and forwards removals to the partner instances. See {@link ModifierRedirect}.
  */
 @Mixin(AttributeInstance.class)
 public abstract class EntityAttributeInstanceMixin {
-    
+
+    /** Above zero inside calculateValue, whose own getBaseValue() call must stay in target units. */
     @Unique
-    private static final ThreadLocal<Boolean> isProcessing = ThreadLocal.withInitial(() -> false);
-    
+    private int attributification$calculating;
+
     /**
-     * Convert modifier when added (temporary)
+     * Convert modifier when added: every public add method, so the stored and the permanent (saved) copy
+     * are both the converted one. addModifier (private) is not hooked, so nothing is converted twice.
      */
-    @Inject(method = "addTransientModifier", at = @At("HEAD"), cancellable = true)
-    private void convertModifierTemp(AttributeModifier modifier, CallbackInfo ci) {
-        if (Boolean.TRUE.equals(isProcessing.get())) return;
-        
-        isProcessing.set(true);
-        try {
-            AttributeModifier converted = convert(modifier);
-            if (converted != null && converted != modifier) {
-                ci.cancel();
-                AttributeInstance self = (AttributeInstance) (Object) this;
-                self.addTransientModifier(converted);
-            }
-        } finally {
-            isProcessing.remove();
-        }
+    @ModifyVariable(method = {"addTransientModifier", "addPermanentModifier", "addOrUpdateTransientModifier"}, at = @At("HEAD"), argsOnly = true)
+    private AttributeModifier convertAddedModifier(AttributeModifier modifier) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return modifier;
+        AttributeModifier converted = convert(modifier, pending.mapping());
+        return converted != null ? converted : modifier;
     }
-    
+
+    //? if >=1.21 {
+    @ModifyVariable(method = "addOrReplacePermanentModifier", at = @At("HEAD"), argsOnly = true)
+    private AttributeModifier convertReplacedModifier(AttributeModifier modifier) {
+        return convertAddedModifier(modifier);
+    }
+    //?}
+
     /**
-     * Convert modifier when added (persistent)
+     * setBaseValue through a source lookup is in source units: base_target = base_source / equivalence + subtract
      */
-    @Inject(method = "addPermanentModifier", at = @At("HEAD"), cancellable = true)
-    private void convertModifierPersist(AttributeModifier modifier, CallbackInfo ci) {
-        if (Boolean.TRUE.equals(isProcessing.get())) return;
-        
-        isProcessing.set(true);
-        try {
-            AttributeModifier converted = convert(modifier);
-            if (converted != null && converted != modifier) {
-                ci.cancel();
-                AttributeInstance self = (AttributeInstance) (Object) this;
-                self.addPermanentModifier(converted);
-            }
-        } finally {
-            isProcessing.remove();
-        }
+    @ModifyVariable(method = "setBaseValue", at = @At("HEAD"), argsOnly = true)
+    private double convertBaseValue(double value) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return value;
+        return AttributeRedirects.toTarget(pending.mapping(), value);
     }
-    
+
+    /**
+     * getBaseValue through a source lookup reports source units, as AttributeMap.getBaseValue(source) does
+     */
+    @Inject(method = "getBaseValue", at = @At("RETURN"), cancellable = true)
+    private void baseValueInSourceUnits(CallbackInfoReturnable<Double> cir) {
+        if (attributification$calculating > 0) return;
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return;
+        cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
+    }
+
+    /**
+     * getValue through a source lookup reports source units, as AttributeMap.getValue(source) does
+     */
+    @Inject(method = "getValue", at = @At("RETURN"), cancellable = true)
+    private void valueInSourceUnits(CallbackInfoReturnable<Double> cir) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return;
+        cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
+    }
+
+    @Inject(method = "calculateValue", at = @At("HEAD"))
+    private void enterCalculation(CallbackInfoReturnable<Double> cir) {
+        attributification$calculating++;
+    }
+
+    @Inject(method = "calculateValue", at = @At("RETURN"))
+    private void exitCalculation(CallbackInfoReturnable<Double> cir) {
+        if (attributification$calculating > 0) attributification$calculating--;
+    }
+
+    /**
+     * A modifier removed through a source lookup is also removed from the source's own instance and from
+     * earlier targets, so a /reload that changed the mapping leaves no orphans.
+     */
+    @Inject(method = "removeModifier(Lnet/minecraft/world/entity/ai/attributes/AttributeModifier;)V", at = @At("HEAD"))
+    private void removeFromPartners(AttributeModifier modifier, CallbackInfo ci) {
+        removeIdFromPartners(modifier.id());
+    }
+
+    //? if >=1.21 {
+    @Inject(method = "removeModifier(Lnet/minecraft/resources/ResourceLocation;)Z", at = @At("HEAD"))
+    private void removeFromPartnersById(ResourceLocation id, CallbackInfoReturnable<Boolean> cir) {
+        removeIdFromPartners(id);
+    }
+    //?} else {
+    /*@Inject(method = "removeModifier(Ljava/util/UUID;)V", at = @At("HEAD"))
+    private void removeFromPartnersById(UUID id, CallbackInfo ci) {
+        removeIdFromPartners(id);
+    }
+    *///?}
+
+    @Unique
+    private void removeIdFromPartners(Object id) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending != null) pending.removeFromPartners(id);
+    }
+
     /**
      * Converts a modifier that reached this (target) instance through a source attribute lookup.
      * Item modifiers are converted when the item's modifiers are built and the target mod's own
-     * modifiers are already in target units, so neither is converted here.
+     * modifiers are already in target units, so neither is converted here. Only bidirectional
+     * mappings redirect lookups, so the mapping is never onlyVisualChange or fullReplacement.
      */
     @Unique
-    private AttributeModifier convert(AttributeModifier modifier) {
-        AttributeMappingEntry mapping = ModifierRedirect.mappingFor((AttributeInstance) (Object) this);
-        if (mapping == null) return null;
-        
-        // Skip conversion for special modes
-        if (mapping.isOnlyVisualChange() || mapping.isFullReplacement()) {
-            return null;
-        }
-        
+    private static AttributeModifier convert(AttributeModifier modifier, AttributeMappingEntry mapping) {
         // Convert value and operation
         AttributeModifier.Operation op = modifier.operation();
         double value = modifier.amount();
         boolean changed = false;
-        
+
         // Convert value (only for ADDITION)
         if (op == AttributeModifier.Operation.ADD_VALUE) {
             double newValue = value / mapping.getConversionEquivalence();
             if (newValue != value) {
                 value = newValue;
                 changed = true;
-                AttributificationLogger.info("[EntityAttributeInstance] Converted value: " + 
-                    modifier.amount() + " -> " + value + " (÷" + mapping.getConversionEquivalence() + ")");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[EntityAttributeInstance] Converted value: " +
+                        modifier.amount() + " -> " + value + " (÷" + mapping.getConversionEquivalence() + ")");
+                }
             }
         }
-        
+
         // Convert operation
         if (op == AttributeModifier.Operation.ADD_VALUE) {
             switch (mapping.getOperationConversionType()) {
@@ -111,9 +160,9 @@ public abstract class EntityAttributeInstanceMixin {
                     break;
             }
         }
-        
+
         if (!changed) return null;
-        
+
         return new AttributeModifier(
             modifier.id(),
             //? if <1.21 {
@@ -127,97 +176,129 @@ public abstract class EntityAttributeInstanceMixin {
 //?} else {
 /*import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.UUID;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /^*
- * Converts the values of modifiers redirected from a source attribute to its target
+ * Applies a source lookup to the (target) instance it returned: converts added modifiers and the base value,
+ * reports values in source units, and forwards removals to the partner instances. See {@link ModifierRedirect}.
  ^/
 @Mixin(AttributeInstance.class)
 public abstract class EntityAttributeInstanceMixin {
-    
+
+    /^* Above zero inside calculateValue, whose own getBaseValue() call must stay in target units. ^/
     @Unique
-    private static final ThreadLocal<Boolean> isProcessing = ThreadLocal.withInitial(() -> false);
-    
+    private int attributification$calculating;
+
     /^*
-     * Convert modifier when added (temporary)
+     * Convert modifier when added (temporary or persistent), so the stored and the permanent (saved) copy
+     * are both the converted one. addModifier (private) is not hooked, so nothing is converted twice.
      ^/
-    @Inject(method = "addTransientModifier", at = @At("HEAD"), cancellable = true)
-    private void convertModifierTemp(AttributeModifier modifier, CallbackInfo ci) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
-        
-        isProcessing.set(true);
-        try {
-            AttributeModifier converted = convert(modifier);
-            if (converted != null && converted != modifier) {
-                ci.cancel();
-                AttributeInstance self = (AttributeInstance) (Object) this;
-                self.addTransientModifier(converted);
-            }
-        } finally {
-            isProcessing.set(false);
-        }
+    @ModifyVariable(method = {"addTransientModifier", "addPermanentModifier"}, at = @At("HEAD"), argsOnly = true)
+    private AttributeModifier convertAddedModifier(AttributeModifier modifier) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return modifier;
+        AttributeModifier converted = convert(modifier, pending.mapping());
+        return converted != null ? converted : modifier;
     }
-    
+
     /^*
-     * Convert modifier when added (persistent)
+     * setBaseValue through a source lookup is in source units: base_target = base_source / equivalence + subtract
      ^/
-    @Inject(method = "addPermanentModifier", at = @At("HEAD"), cancellable = true)
-    private void convertModifierPersist(AttributeModifier modifier, CallbackInfo ci) {
-        Boolean processing = isProcessing.get();
-        if (Boolean.TRUE.equals(processing)) return;
-        
-        isProcessing.set(true);
-        try {
-            AttributeModifier converted = convert(modifier);
-            if (converted != null && converted != modifier) {
-                ci.cancel();
-                AttributeInstance self = (AttributeInstance) (Object) this;
-                self.addPermanentModifier(converted);
-            }
-        } finally {
-            isProcessing.set(false);
-        }
+    @ModifyVariable(method = "setBaseValue", at = @At("HEAD"), argsOnly = true)
+    private double convertBaseValue(double value) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return value;
+        return AttributeRedirects.toTarget(pending.mapping(), value);
     }
-    
+
+    /^*
+     * getBaseValue through a source lookup reports source units, as AttributeMap.getBaseValue(source) does
+     ^/
+    @Inject(method = "getBaseValue", at = @At("RETURN"), cancellable = true)
+    private void baseValueInSourceUnits(CallbackInfoReturnable<Double> cir) {
+        if (attributification$calculating > 0) return;
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return;
+        cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
+    }
+
+    /^*
+     * getValue through a source lookup reports source units, as AttributeMap.getValue(source) does
+     ^/
+    @Inject(method = "getValue", at = @At("RETURN"), cancellable = true)
+    private void valueInSourceUnits(CallbackInfoReturnable<Double> cir) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending == null || pending.mapping() == null) return;
+        cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
+    }
+
+    @Inject(method = "calculateValue", at = @At("HEAD"))
+    private void enterCalculation(CallbackInfoReturnable<Double> cir) {
+        attributification$calculating++;
+    }
+
+    @Inject(method = "calculateValue", at = @At("RETURN"))
+    private void exitCalculation(CallbackInfoReturnable<Double> cir) {
+        if (attributification$calculating > 0) attributification$calculating--;
+    }
+
+    /^*
+     * A modifier removed through a source lookup is also removed from the source's own instance and from
+     * earlier targets, so a /reload that changed the mapping leaves no orphans.
+     ^/
+    @Inject(method = "removeModifier(Lnet/minecraft/world/entity/ai/attributes/AttributeModifier;)V", at = @At("HEAD"))
+    private void removeFromPartners(AttributeModifier modifier, CallbackInfo ci) {
+        removeIdFromPartners(modifier.getId());
+    }
+
+    @Inject(method = "removeModifier(Ljava/util/UUID;)V", at = @At("HEAD"))
+    private void removeFromPartnersById(UUID id, CallbackInfo ci) {
+        removeIdFromPartners(id);
+    }
+
+    @Unique
+    private void removeIdFromPartners(Object id) {
+        ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
+        if (pending != null) pending.removeFromPartners(id);
+    }
+
     /^*
      * Converts a modifier that reached this (target) instance through a source attribute lookup.
      * Item modifiers are converted when the item's modifiers are built and the target mod's own
-     * modifiers are already in target units, so neither is converted here.
+     * modifiers are already in target units, so neither is converted here. Only bidirectional
+     * mappings redirect lookups, so the mapping is never onlyVisualChange or fullReplacement.
      ^/
     @Unique
-    private AttributeModifier convert(AttributeModifier modifier) {
-        AttributeMappingEntry mapping = ModifierRedirect.mappingFor((AttributeInstance) (Object) this);
-        if (mapping == null) return null;
-        
-        // Skip conversion for special modes
-        if (mapping.isOnlyVisualChange() || mapping.isFullReplacement()) {
-            return null;
-        }
-        
+    private static AttributeModifier convert(AttributeModifier modifier, AttributeMappingEntry mapping) {
         // Convert value and operation
         AttributeModifier.Operation op = modifier.getOperation();
         double value = modifier.getAmount();
         boolean changed = false;
-        
+
         // Convert value (only for ADDITION)
         if (op == AttributeModifier.Operation.ADDITION) {
             double newValue = value / mapping.getConversionEquivalence();
             if (newValue != value) {
                 value = newValue;
                 changed = true;
-                AttributificationLogger.info("[EntityAttributeInstance] Converted value: " + 
-                    modifier.getAmount() + " -> " + value + " (÷" + mapping.getConversionEquivalence() + ")");
+                if (AttributificationLogger.isInfoEnabled()) {
+                    AttributificationLogger.info("[EntityAttributeInstance] Converted value: " +
+                        modifier.getAmount() + " -> " + value + " (÷" + mapping.getConversionEquivalence() + ")");
+                }
             }
         }
-        
+
         // Convert operation
         if (op == AttributeModifier.Operation.ADDITION) {
             switch (mapping.getOperationConversionType()) {
@@ -237,9 +318,9 @@ public abstract class EntityAttributeInstanceMixin {
                     break;
             }
         }
-        
+
         if (!changed) return null;
-        
+
         return new AttributeModifier(
             modifier.getId(),
             //? if >=1.20.3 {

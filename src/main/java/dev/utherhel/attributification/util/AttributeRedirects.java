@@ -1,0 +1,204 @@
+package dev.utherhel.attributification.util;
+
+import dev.utherhel.attributification.AttributeUnifier;
+import dev.utherhel.attributification.Attributifaction;
+import dev.utherhel.attributification.config.AttributeMappingEntry;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
+//? if >=1.20.5 {
+import net.minecraft.core.Holder;
+//?}
+import net.minecraft.world.entity.ai.attributes.Attribute;
+
+/**
+ * Per-attribute redirect decisions for the attribute map / instance mixins, cached per attribute and
+ * recomputed when {@link Attributifaction#getAttributeUnifierVersion()} changes (every unifier replacement),
+ * so an attribute without a mapping costs one map lookup instead of id lookups and wildcard matching.
+ * <p>
+ * Attributes are {@code Holder<Attribute>} (1.20.5+) or {@code Attribute} (older); they are kept as
+ * {@code Object} so this class serves both.
+ */
+public final class AttributeRedirects {
+
+    private static final Object[] NONE = new Object[0];
+
+    private static final ConcurrentHashMap<Object, State> STATES = new ConcurrentHashMap<>();
+
+    /** Attributes whose redirect is being resolved on this thread: a nested lookup of one of them is not redirected again. */
+    private static final ThreadLocal<ArrayList<Object>> ENTERED = ThreadLocal.withInitial(() -> new ArrayList<>(4));
+
+    private AttributeRedirects() {
+    }
+
+    /** What the current unifier does with one source attribute. */
+    public static final class Decision {
+        private final long version;
+        private final AttributeMappingEntry mapping;
+        private final Object target;
+        private final boolean redirects;
+        private final String sourceId;
+
+        private Decision(long version, AttributeMappingEntry mapping, Object target, boolean redirects, String sourceId) {
+            this.version = version;
+            this.mapping = mapping;
+            this.target = target;
+            this.redirects = redirects;
+            this.sourceId = sourceId;
+        }
+
+        /** The mapping of the attribute, or null when it has none. */
+        public AttributeMappingEntry mapping() {
+            return mapping;
+        }
+
+        /** The first registered target attribute (null without a mapping or for onlyVisualChange). */
+        @SuppressWarnings("unchecked")
+        public <A> A target() {
+            return (A) target;
+        }
+
+        /** Bidirectional mapping to another registered attribute: lookups of the source return the target instance. */
+        public boolean redirects() {
+            return redirects;
+        }
+
+        public String sourceId() {
+            return sourceId;
+        }
+    }
+
+    /** The cached decision and the targets lookups of one attribute were redirected to in this session. */
+    public static final class State {
+        private final Object attribute;
+        private volatile Decision decision;
+        private volatile Object[] pastTargets = NONE;
+
+        private State(Object attribute) {
+            this.attribute = attribute;
+        }
+
+        public Decision decision() {
+            long version = Attributifaction.getAttributeUnifierVersion(); // read before the unifier it was built from
+            Decision d = decision;
+            if (d == null || d.version != version) {
+                d = compute(attribute, version);
+                decision = d;
+            }
+            return d;
+        }
+
+        /** Targets lookups of this attribute were redirected to since the game started (any mapping version). */
+        public Object[] pastTargets() {
+            return pastTargets;
+        }
+    }
+
+    public static State state(Object attribute) {
+        State state = STATES.get(attribute);
+        return state != null ? state : STATES.computeIfAbsent(attribute, State::new);
+    }
+
+    public static Decision decision(Object attribute) {
+        return state(attribute).decision();
+    }
+
+    private static Decision compute(Object attribute, long version) {
+        AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
+        if (unifier == null) return new Decision(version, null, null, false, null);
+        String sourceId = idOf(attribute);
+        AttributeMappingEntry mapping = sourceId != null ? unifier.getMapping(sourceId) : null;
+        if (mapping == null) return new Decision(version, null, null, false, sourceId);
+        Object target = mapping.isOnlyVisualChange() ? null : AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
+        boolean redirects = target != null && target != attribute
+            && !mapping.isFullReplacement() && !mapping.isUnidirectional();
+        return new Decision(version, mapping, target, redirects, sourceId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String idOf(Object attribute) {
+        //? if >=1.20.5 {
+        return AttributeUtils.getAttributeId((Holder<Attribute>) attribute);
+        //?} else {
+        /*return AttributeUtils.getAttributeId((Attribute) attribute);
+        *///?}
+    }
+
+    /** Remembers that a lookup of the state's attribute returned the instance of {@code target}. */
+    public static void rememberTarget(State state, Object target) {
+        if (contains(state.pastTargets, target)) return;
+        synchronized (state) {
+            Object[] past = state.pastTargets;
+            if (contains(past, target)) return;
+            Object[] grown = Arrays.copyOf(past, past.length + 1);
+            grown[past.length] = target;
+            state.pastTargets = grown;
+        }
+    }
+
+    /**
+     * Attributes whose existing instances also lose a modifier removed from the instance of {@code returned}
+     * that a lookup of {@code source} gave back: the source's own instance and every earlier target, so a
+     * modifier added under another mapping (before a /reload) is not left behind.
+     */
+    public static Object[] lookupPartners(State state, Object source, Object returned) {
+        Object[] past = state.pastTargets;
+        ArrayList<Object> partners = new ArrayList<>(past.length + 1);
+        if (source != returned) partners.add(source);
+        for (Object p : past) {
+            if (p != returned && p != source && !partners.contains(p)) partners.add(p);
+        }
+        return partners.isEmpty() ? NONE : partners.toArray();
+    }
+
+    /** Attributes whose existing instances also lose modifiers removed directly from {@code source} (current and earlier targets). */
+    public static Object[] removalPartners(State state, Object source) {
+        Decision d = state.decision();
+        Object[] past = state.pastTargets;
+        if (!d.redirects && past.length == 0) return NONE;
+        ArrayList<Object> partners = new ArrayList<>(past.length + 1);
+        if (d.redirects) partners.add(d.target);
+        for (Object p : past) {
+            if (p != source && !partners.contains(p)) partners.add(p);
+        }
+        return partners.isEmpty() ? NONE : partners.toArray();
+    }
+
+    private static boolean contains(Object[] array, Object value) {
+        for (Object o : array) {
+            if (o == value) return true;
+        }
+        return false;
+    }
+
+    /** Value of the target in source units: (target - subtract) x equivalence, as AttributeMap.getValue(source) reports it. */
+    public static double toSource(AttributeMappingEntry mapping, double targetValue) {
+        return (targetValue - mapping.getSubtractValue()) * mapping.getEquivalence();
+    }
+
+    /** Inverse of {@link #toSource}: source / equivalence + subtract (unchanged when the equivalence is 0). */
+    public static double toTarget(AttributeMappingEntry mapping, double sourceValue) {
+        double equivalence = mapping.getEquivalence();
+        return equivalence == 0.0 ? sourceValue : sourceValue / equivalence + mapping.getSubtractValue();
+    }
+
+    /** Marks the attribute as being resolved on this thread; false if it already is (the nested call runs vanilla). */
+    public static boolean enter(Object attribute) {
+        ArrayList<Object> entered = ENTERED.get();
+        for (int i = 0, n = entered.size(); i < n; i++) {
+            if (entered.get(i) == attribute) return false;
+        }
+        entered.add(attribute);
+        return true;
+    }
+
+    public static void exit(Object attribute) {
+        ArrayList<Object> entered = ENTERED.get();
+        for (int i = entered.size() - 1; i >= 0; i--) {
+            if (entered.get(i) == attribute) {
+                entered.remove(i);
+                return;
+            }
+        }
+    }
+}
