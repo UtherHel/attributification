@@ -330,16 +330,17 @@ final class Scenarios {
      * Each check publishes attack_damage -> flying_speed on top of the loaded mappings ({@link #withExtraMapping};
      * equivalence 0.5, subtract 10, conversionEquivalence 0 = the equivalence) on a fresh zombie with attack_damage
      * base 5 and no flying_speed (in every version 1.20.1 - 26.x). The source must keep reading 5: bidirectional
-     * and fullReplacement create the target with base 5 / 0.5 + 10 = 20, unidirectional (reads the target as it
-     * is) with base 5. A +2 source modifier goes to the target as +2 / 0.5 = +4.
+     * creates the target with base 5 / 0.5 + 10 = 20, unidirectional (reads the target as it is) with base 5,
+     * fullReplacement (the source stays at its own base) with the target's default base. A +2 source modifier goes
+     * to the target as +2 / 0.5 = +4.
      */
     static void createTarget(Script<MinecraftServer> s) {
         if (!s.scene("create_target")) return;
         s.check("bidirectional_creates_target", srv -> createdTarget(srv, "bidirectional", 20))
             .check("unidirectional_creates_target", srv -> createdTarget(srv, "unidirectional", 5))
-            .check("full_replacement_creates_target", srv -> createdTarget(srv, "fullReplacement", 20))
-            .check("bidirectional_modifier_to_created", srv -> createdTargetModifier(srv, "bidirectional", 7))
-            .check("full_replacement_modifier_to_created", srv -> createdTargetModifier(srv, "fullReplacement", 5))
+            .check("full_replacement_creates_target", srv -> createdTarget(srv, "fullReplacement", flyingSpeedDefault()))
+            .check("bidirectional_modifier_to_created", srv -> createdTargetModifier(srv, "bidirectional", 24, 7))
+            .check("full_replacement_modifier_to_created", srv -> createdTargetModifier(srv, "fullReplacement", flyingSpeedDefault() + 4, 5))
             .check("created_target_save_load", srv -> {
                 LivingEntity z = createZombie(srv, "");
                 return withExtraMapping(createMapping("bidirectional"), () -> {
@@ -432,13 +433,22 @@ final class Scenarios {
         });
     }
 
-    /** Adds +2 through getAttribute(source): the created target gets +4 (base 20 -> 24), the source reads {@code sourceValue}. */
-    static String createdTargetModifier(MinecraftServer srv, String mode, double sourceValue) {
+    /** The default base of flying_speed, the base a fullReplacement mapping creates it with. */
+    static double flyingSpeedDefault() {
+        //? if >=1.20.5 {
+        return Attributes.FLYING_SPEED.value().getDefaultValue();
+        //?} else {
+        /*return Attributes.FLYING_SPEED.getDefaultValue();
+        *///?}
+    }
+
+    /** Adds +2 through getAttribute(source): the created target gets +4 ({@code targetValue}), the source reads {@code sourceValue}. */
+    static String createdTargetModifier(MinecraftServer srv, String mode, double targetValue, double sourceValue) {
         LivingEntity z = createZombie(srv, "");
         return withExtraMapping(createMapping(mode), () -> {
             z.getAttribute(Attributes.ATTACK_DAMAGE).addTransientModifier(TestCompat.modifier("ct_mod", 2, false));
             if (!z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return mode + ": no flying_speed after getAttribute(attack_damage)";
-            String r = near(mode + ": flying_speed after +2 attack_damage (20 + 2 / 0.5)", z.getAttributeValue(Attributes.FLYING_SPEED), 24);
+            String r = near(mode + ": flying_speed after +2 attack_damage (base + 2 / 0.5)", z.getAttributeValue(Attributes.FLYING_SPEED), targetValue);
             return r != null ? r : near(mode + ": attack_damage after the modifier", z.getAttributeValue(Attributes.ATTACK_DAMAGE), sourceValue);
         });
     }

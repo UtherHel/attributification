@@ -104,7 +104,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             return;
         }
         AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
-        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase));
+        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.value().getDefaultValue()));
         attributes.put(target, created);
         if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +
@@ -579,7 +579,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
             return;
         }
         AttributeInstance created = new AttributeInstance(target, instance -> onAttributeModified(instance));
-        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase));
+        created.setBaseValue(AttributeRedirects.createdTargetBase(decision.mapping(), sourceBase, target.getDefaultValue()));
         attributes.put(target, created);
         if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info("[AttributeContainer] Created " + AttributeUtils.getAttributeId(target) +

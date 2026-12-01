@@ -194,10 +194,11 @@ public final class AttributeRedirects {
      * Base value of a target created on an entity that has only the source, from the source's base, so that
      * reading the source (value and base, without modifiers) stays the same: bidirectional reads the target
      * back as (target - subtract) x equivalence, so the base is {@link #toTarget}; unidirectional reads the
-     * target as it is, so the base is the source's; fullReplacement keeps the source at its own base and
-     * converts what goes to the target ({@link #toTarget}, the same units as forwarded modifiers).
+     * target as it is, so the base is the source's; fullReplacement keeps the source working at its own base
+     * (frozen), so the target keeps its own default base ({@code targetDefault}): otherwise the base would count twice.
      */
-    public static double createdTargetBase(AttributeMappingEntry mapping, double sourceBase) {
+    public static double createdTargetBase(AttributeMappingEntry mapping, double sourceBase, double targetDefault) {
+        if (mapping.isFullReplacement()) return targetDefault;
         return mapping.isUnidirectional() ? sourceBase : toTarget(mapping, sourceBase);
     }
 
