@@ -12,13 +12,14 @@ import java.util.stream.Collectors;
  * <ul>
  *   <li><b>Fabric</b>: reads {@code config/attributification.json}</li>
  *   <li><b>NeoForge</b>: uses {@code ModConfigSpec} (TOML via NeoForge API)</li>
+ *   <li><b>Forge</b>: uses {@code ForgeConfigSpec} (TOML via Forge API)</li>
  * </ul>
  * Only debug settings (logLevel) are stored in config;
  * attribute mappings are loaded from datapacks via {@link MappingLoader}
  * (including the mod's own built-in defaults datapack).
  * <p>
- * Datapack config (data/attributification/config.json) can override
- * the platform config's log level.
+ * A datapack config ({@code data/<namespace>/attributification/config.json}) can override
+ * the platform config's log level; the default level everywhere is {@link LogLevel#WARNINGS}.
  */
 public interface AttributificationConfig {
     /**
@@ -37,7 +38,7 @@ public interface AttributificationConfig {
 
     /**
      * Returns the platform-specific log level (before datapack override).
-     * Implemented by Fabric/NeoForge config classes.
+     * Implemented by the Fabric/NeoForge/Forge config classes.
      */
     LogLevel getPlatformLogLevel();
 

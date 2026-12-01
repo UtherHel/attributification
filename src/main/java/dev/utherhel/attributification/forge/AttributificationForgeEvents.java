@@ -18,6 +18,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.ItemAttributeModifierEvent;
 //?}
 
+import com.google.common.collect.ImmutableMultimap;
 import java.util.Collection;
 import java.util.Map;
 
@@ -30,7 +31,9 @@ public final class AttributificationForgeEvents {
         AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
         if (unifier == null) return;
 
-        for (Map.Entry<Attribute, Collection<AttributeModifier>> entry : event.getModifiers().asMap().entrySet()) {
+        // A copy: removeAttribute/addModifier below change the event's map while we walk it
+        ImmutableMultimap<Attribute, AttributeModifier> original = ImmutableMultimap.copyOf(event.getModifiers());
+        for (Map.Entry<Attribute, Collection<AttributeModifier>> entry : original.asMap().entrySet()) {
             Attribute sourceAttr = entry.getKey();
             String sourceId = AttributeUtils.getAttributeId(sourceAttr);
             if (sourceId == null || !unifier.shouldUnify(sourceId)) continue;
