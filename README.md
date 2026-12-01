@@ -53,7 +53,7 @@ Boots with +6 Spell Power Earth now give +30% Geo Spell Power (6 / 20 = 0.3, add
 | `source` / `sources` | - | the attribute to replace, one ID or a list; `*` matches any part of the ID |
 | `target` / `targets` | - | where the bonuses go, one ID or a list: the first installed one is used; a `*` here is filled with what the source's `*` matched (`spell_power:*` to `mymod:*_power`) |
 | `exclude` | none | IDs (`*` allowed) that a wildcard source skips |
-| `mode` | `bidirectional` | `bidirectional`: bonuses go to the target, the source reads as the target × `equivalence`; `unidirectional`: bonuses go to the target, the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes, bonuses stay on the source; `fullReplacement`: bonuses go to the target, the source keeps its base value |
+| `mode` | `bidirectional` | `bidirectional`: bonuses go to the target, the source reads as the target × `equivalence`; `unidirectional`: bonuses go to the target, the source reads as the target, unscaled; `onlyVisualChange`: only the name in tooltips changes, bonuses stay on the source; `fullReplacement`: bonuses go to the target, the source keeps its base value (on an entity without the target attribute, the source works as usual) |
 | `equivalence` | 1 | the source reads as the target's value times this; 0 is not allowed |
 | `conversionEquivalence` | 0 (use `equivalence`) | bonuses that reach the source (from items, effects, other mods) are divided by it on their way to the target |
 | `subtractValue` | 0 | taken off the target's value before `equivalence`, for attributes with different base values |
@@ -68,7 +68,7 @@ The built-in mappings are `data/attributification/attributification/mappings/def
 
 The log level (`NONE`, `ERRORS`, `WARNINGS` by default, `ALL`) is `debug.logLevel` in `config/attributification.json` on Fabric, `config/attributification-common.toml` on Forge and NeoForge up to 26.2, and `config/attributification-local.toml` on NeoForge 26.3. A data pack can set it with `{"logLevel": "ALL"}` in `data/<namespace>/attributification/config.json`.
 
-**Coming from 2.0?** Fzzy Config is no longer needed. Open `/attributification gui`: it finds the mappings of the old config file and converts them into the world's data pack when you press Convert Old. The old file is then renamed to `attributification.json5.converted`, so other worlds won't see it. To get the same mappings there, copy `datapacks/attributification_gui` from the converted world into the other world's folder. A 2.0 mapping with `equivalence` 0 is fixed where it is safe; otherwise it is skipped with a warning.
+**Coming from 2.0?** Fzzy Config is no longer needed. Open `/attributification gui`: it finds the mappings of the old config file (`config/attributification/attributification.toml`) and converts them into the world's data pack when you press Convert Old. The old file then gets a `.converted` suffix (`attributification.toml.converted`), so other worlds won't see it. To get the same mappings there, copy `datapacks/attributification_gui` from the converted world into the other world's folder. A 2.0 mapping with `equivalence` 0 is fixed where it is safe; otherwise it is skipped with a warning.
 
 **Same idea, for effects:** [Effectification](https://modrinth.com/mod/effectification).
 

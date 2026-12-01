@@ -4,6 +4,9 @@ import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributeUnifier;
 import dev.utherhel.attributification.attribute.CompiledMapping;
 import dev.utherhel.attributification.attribute.MappingCompiler;
+import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.config.AttributificationConfig;
+import dev.utherhel.attributification.config.LogLevel;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -38,6 +41,11 @@ import net.minecraft.world.item.Items;
 final class Scenarios {
     private static final String ZOMBIE = "mt_attr_zombie";
     private static final String ZOMBIE_R = "mt_attr_zombie_r";
+    private static final String ZOMBIE_FR = "mt_attr_zombie_fr";
+    private static final String ZOMBIE_M = "mt_attr_zombie_m";
+
+    /** max_health of the full_replacement_direct zombie before any armor modifier was added. */
+    private static double fullReplacementHealth;
 
     private Scenarios() {
     }
@@ -191,6 +199,49 @@ final class Scenarios {
                     near("attack_knockback value after setBaseValue(14) on it", regression(srv).getAttributeValue(Attributes.ATTACK_KNOCKBACK), 14))
                 .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_R + "]"));
         }
+        LegacyTomlScene.server(s);
+        fullReplacementDirect(s);
+        missingTarget(s);
+    }
+
+    /**
+     * fullReplacement (armor -> max_health, conversion 1): a modifier added straight to the source instance, as
+     * accessories, effects and other mods do, must reach the target converted (+6 armor = +6 max_health) while
+     * armor stays at its base, and removing it from the source must take it off the target again.
+     */
+    static void fullReplacementDirect(Script<MinecraftServer> s) {
+        if (!s.scene("full_replacement_direct")) return;
+        s.run(srv -> {
+            Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_FR + "]",
+                "summon minecraft:zombie 4 -60 4 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:[\"" + ZOMBIE_FR + "\"]}");
+            LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+            z.getAttribute(Attributes.ARMOR).setBaseValue(2);
+            fullReplacementHealth = z.getAttributeValue(Attributes.MAX_HEALTH);
+        })
+            .check("direct_modifier_moves_to_target", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                z.getAttribute(Attributes.ARMOR).addTransientModifier(TestCompat.modifier("fr_direct", 6, false));
+                String r = near("max_health after +6 armor added on the armor instance", z.getAttributeValue(Attributes.MAX_HEALTH),
+                    fullReplacementHealth + 6);
+                if (r != null) return r;
+                r = near("armor value (frozen at its base 2)", z.getAttributeValue(Attributes.ARMOR), 2);
+                if (r != null) return r;
+                r = near("armor instance value (the modifier is not on it)", z.getAttribute(Attributes.ARMOR).getValue(), 2);
+                return r != null ? r : near("armor base", z.getAttributeBaseValue(Attributes.ARMOR), 2);
+            })
+            .check("direct_modifier_readd_replaces", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                z.getAttribute(Attributes.ARMOR).addTransientModifier(TestCompat.modifier("fr_direct", 8, false));
+                return near("max_health after re-adding the armor modifier as +8", z.getAttributeValue(Attributes.MAX_HEALTH),
+                    fullReplacementHealth + 8);
+            })
+            .check("direct_modifier_removed_from_target", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                TestCompat.removeModifier(z.getAttribute(Attributes.ARMOR), TestCompat.modifier("fr_direct", 8, false));
+                String r = near("max_health after removing the armor modifier", z.getAttributeValue(Attributes.MAX_HEALTH), fullReplacementHealth);
+                return r != null ? r : near("armor after the removal", z.getAttributeValue(Attributes.ARMOR), 2);
+            })
+            .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_FR + "]"));
     }
 
     static void player(Script<MinecraftServer> s) {
@@ -201,6 +252,121 @@ final class Scenarios {
             }).waitTicks(10)
                 .check("player_luck_reads_toughness", srv ->
                     near("player luck with a diamond chestplate (toughness 2)", SelfTest.player(srv).getAttributeValue(Attributes.LUCK), 2));
+        }
+        fullReplacementItem(s);
+    }
+
+    /**
+     * Issue #1 ("Can't find attribute"): a mapping whose target the entity does not have. Reading the source must
+     * not throw and must give the source's own value. The test datapack has no such mapping, so each check publishes
+     * one on top of the loaded mappings and restores them before it returns ({@link #withExtraMapping}):
+     * attack_damage -> flying_speed. A zombie has attack_damage (its datapack mapping is a dropped cycle, so it is
+     * free) and no flying_speed in every version 1.20.1 - 26.x. Base 5 + a +2 modifier: the source reads 7, base 5.
+     */
+    static void missingTarget(Script<MinecraftServer> s) {
+        if (s.scene("missing_target")) {
+            s.run(srv -> {
+                Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_M + "]",
+                    "summon minecraft:zombie 4 -60 4 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:[\"" + ZOMBIE_M + "\"]}");
+                LivingEntity z = Probe.living(srv, ZOMBIE_M);
+                z.getAttribute(Attributes.ATTACK_DAMAGE).setBaseValue(5);
+                z.getAttribute(Attributes.ATTACK_DAMAGE).addTransientModifier(TestCompat.modifier("mt_missing", 2, false));
+            })
+                .check("own_value_before", srv -> missingTargetOwn(srv, "before the mapping"))
+                .check("bidirectional_reads_own", srv -> missingTargetReads(srv, "bidirectional"))
+                .check("unidirectional_reads_own", srv -> missingTargetReads(srv, "unidirectional"))
+                .check("mappings_restored", srv -> {
+                    AttributeUnifier u = Attributifaction.getAttributeUnifier();
+                    String source = TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE));
+                    if (u == null || u.shouldUnify(source)) return "the scene's mapping of " + source + " is still published";
+                    if (!u.shouldUnify(TestCompat.id(TestCompat.attr(Attributes.LUCK)))) return "the datapack's luck mapping is gone";
+                    return missingTargetOwn(srv, "after the mappings were restored");
+                })
+                .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_M + "]"));
+        }
+    }
+
+    /** null while the missing_target zombie's attack_damage reads its own base 5 and value 5 + 2. */
+    static String missingTargetOwn(MinecraftServer srv, String when) {
+        LivingEntity z = Probe.living(srv, ZOMBIE_M);
+        String r = near("attack_damage base " + when, z.getAttributeBaseValue(Attributes.ATTACK_DAMAGE), 5);
+        return r != null ? r : near("attack_damage value " + when + " (5 + 2)", z.getAttributeValue(Attributes.ATTACK_DAMAGE), 7);
+    }
+
+    /** Reads the source of attack_damage -> flying_speed (in this mode) on the missing_target zombie. */
+    static String missingTargetReads(MinecraftServer srv, String mode) {
+        String source = TestCompat.id(TestCompat.attr(Attributes.ATTACK_DAMAGE));
+        String target = TestCompat.id(TestCompat.attr(Attributes.FLYING_SPEED));
+        CompiledMapping m = new CompiledMapping(List.of(source), List.of(target), List.of(), 1.0, 0.0, mode, 0.0, "DEFAULT");
+        return withExtraMapping(m.toEntry(), () -> {
+            AttributeUnifier u = Attributifaction.getAttributeUnifier();
+            if (u == null || !u.shouldUnify(source)) return "the " + mode + " mapping " + source + " -> " + target + " was not published";
+            LivingEntity z = Probe.living(srv, ZOMBIE_M);
+            if (z.getAttributes().hasAttribute(Attributes.FLYING_SPEED)) return "the zombie has " + target + "; the scene needs a target it lacks";
+            if (!z.getAttributes().hasAttribute(Attributes.ATTACK_DAMAGE)) return mode + ": hasAttribute(" + source + ") is false";
+            if (z.getAttribute(Attributes.ATTACK_DAMAGE) == null) return mode + ": getAttribute(" + source + ") is null";
+            double value;
+            double base;
+            try {
+                value = z.getAttributeValue(Attributes.ATTACK_DAMAGE);
+                base = z.getAttributeBaseValue(Attributes.ATTACK_DAMAGE);
+            } catch (RuntimeException e) {
+                return mode + ": reading " + source + " with no " + target + " threw " + e;
+            }
+            String r = near(mode + ": " + source + " value with no " + target + " (own 5 + 2)", value, 7);
+            return r != null ? r : near(mode + ": " + source + " base with no " + target + " (own 5)", base, 5);
+        });
+    }
+
+    /**
+     * Publishes the loaded mappings plus {@code extra} (last, so it wins over a datapack mapping of the same source),
+     * runs {@code body} and publishes the original config again, even when {@code body} throws. Everything runs on the
+     * server thread within one step, so no tick or /reload sees the extra mapping.
+     */
+    static String withExtraMapping(AttributeMappingEntry extra, java.util.function.Supplier<String> body) {
+        AttributificationConfig original = Attributifaction.getConfig();
+        if (original == null) return "no Attributification config published";
+        Attributifaction.init(new AttributificationConfig() {
+            @Override
+            public LogLevel getPlatformLogLevel() {
+                return original.getPlatformLogLevel();
+            }
+
+            @Override
+            public LogLevel getLogLevel() {
+                return original.getLogLevel();
+            }
+
+            @Override
+            public List<AttributeMappingEntry> getMappings() {
+                List<AttributeMappingEntry> all = new ArrayList<>(original.getMappings());
+                all.add(extra);
+                return all;
+            }
+        });
+        try {
+            return body.get();
+        } finally {
+            Attributifaction.init(original);
+        }
+    }
+
+    /**
+     * Issue #2: an item bonus of a fullReplacement source goes to the target. Test datapack: armor -> max_health,
+     * fullReplacement, equivalence and conversionEquivalence left at their defaults (1.0 and 0 = use equivalence).
+     * A diamond chestplate gives armor +8 (toughness +2) in every version 1.20.1 - 26.x; a player's armor base is 0
+     * and max_health base 20. So armor stays at 0 and max_health reads 20 + 8 / 1 = 28, with its base still 20.
+     */
+    static void fullReplacementItem(Script<MinecraftServer> s) {
+        if (s.scene("full_replacement_item")) {
+            s.run(srv -> SelfTest.player(srv).setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.DIAMOND_CHESTPLATE)))
+                .waitTicks(10)
+                .check("item_source_frozen", srv ->
+                    near("player armor with a diamond chestplate (fullReplacement: its base 0)", SelfTest.player(srv).getAttributeValue(Attributes.ARMOR), 0))
+                .check("item_bonus_to_target", srv ->
+                    near("player max_health with a diamond chestplate (20 + armor 8 / 1)", SelfTest.player(srv).getAttributeValue(Attributes.MAX_HEALTH), 28))
+                .check("target_base_untouched", srv ->
+                    near("player max_health base with a diamond chestplate", SelfTest.player(srv).getAttributeBaseValue(Attributes.MAX_HEALTH), 20));
         }
     }
 
