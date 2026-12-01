@@ -75,6 +75,12 @@ public final class AttributificationLogger {
         }
     }
 
+    /** The message of an exception for the log, or its class name when it has no message. */
+    public static String reason(Throwable e) {
+        String message = e.getMessage();
+        return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
+    }
+
     public static void resetWarnOnce() {
         WARNED.clear();
     }

@@ -58,8 +58,8 @@ public final class AdminGate {
             entry[0] = now;
             entry[1] = 0;
         }
-        AttributificationLogger.warn("Ignoring mapping editor request from " + player.getName().getString()
-            + ": operator permission level " + PERMISSION_LEVEL + " required"
+        AttributificationLogger.warn("Ignoring a mapping editor request from " + player.getName().getString()
+            + ": it needs operator permission level " + PERMISSION_LEVEL + " (/op)"
             + (suppressed > 0 ? " (" + suppressed + " more refused since the last warning)" : ""));
     }
 

@@ -79,7 +79,7 @@ public final class Attributifaction {
 
         if (AttributificationLogger.isInfoEnabled()) {
             AttributificationLogger.info(
-                "Reloaded " + current.getMappings().size() + " attribute mappings (unifier version " +
+                "Applied " + current.getMappings().size() + " attribute mappings (reload #" +
                     attributeUnifierVersion + ")"
             );
         }

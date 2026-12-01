@@ -42,7 +42,8 @@ public final class MappingSync {
         try {
             broadcaster.accept(payload);
         } catch (RuntimeException e) {
-            AttributificationLogger.warn("Could not send the mappings to the players: " + e);
+            AttributificationLogger.warn("Could not send the attribute mappings to the players (" + e + "): their tooltips and" +
+                " attribute values may be wrong until they rejoin");
         }
     }
 
@@ -61,7 +62,8 @@ public final class MappingSync {
         try {
             received = GSON.fromJson(payload.jsonContent(), LIST);
         } catch (RuntimeException | StackOverflowError e) {
-            AttributificationLogger.warn("Could not read the mappings the server sent: " + e);
+            AttributificationLogger.warn("Could not read the attribute mappings the server sent (" + e + "): tooltips and" +
+                " values on this client may differ from the server. Use the same mod version as the server");
             return;
         }
 
@@ -76,7 +78,7 @@ public final class MappingSync {
                 }
                 if (rejected++ < MAX_REJECT_LINES) {
                     AttributificationLogger.warn(
-                        "Ignoring a mapping the server sent" +
+                        "Ignoring an invalid mapping the server sent" +
                             (mapping == null ? "" : " ('" + mapping.primarySource() + "')") + ": " + reason
                     );
                 }

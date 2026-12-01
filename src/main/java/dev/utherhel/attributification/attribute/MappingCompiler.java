@@ -121,7 +121,7 @@ public final class MappingCompiler {
         List<Candidate> out = new ArrayList<>();
         for (CompiledMapping mapping : raw) {
             if (mapping == null) {
-                log.accept("Skipping an empty (null) mapping");
+                log.accept("Skipping an empty mapping entry");
                 continue;
             }
             // Isolated per mapping: whatever is wrong with one of them must not stop the reload.
@@ -151,7 +151,7 @@ public final class MappingCompiler {
                     }
                 }
             } catch (RuntimeException e) {
-                log.accept("Skipping mapping " + describe(mapping) + ": " + e);
+                log.accept("Skipping mapping " + describe(mapping) + " because of an internal error (" + e + "); please report it");
             }
         }
         return out;
@@ -191,7 +191,7 @@ public final class MappingCompiler {
                         sourceWildcards +
                         " wildcard(s) but the target has " +
                         targetWildcards +
-                        " — they must match, or the target must have none"
+                        ". Use the same number of * in the target, or none"
                 );
                 continue;
             }
@@ -241,8 +241,8 @@ public final class MappingCompiler {
 
         if (invalidTargets > 0) {
             log.accept(
-                "Wildcard source '" + source + "' produced " + invalidTargets +
-                    " invalid target ID(s), e.g. '" + invalidExample + "': those targets are skipped"
+                "Skipping " + invalidTargets + " target(s) of wildcard source '" + source +
+                    "' that are not valid attribute IDs, e.g. '" + invalidExample + "'. Check the target pattern"
             );
         }
         if (out.isEmpty()) {
@@ -251,9 +251,9 @@ public final class MappingCompiler {
             (modAbsent ? waiting : log).accept(
                 "Wildcard source '" +
                     source +
-                    "' matched no registered attributes" +
+                    "' matches no registered attribute" +
                     (excluded > 0 ? " (" + excluded + " excluded)" : "") +
-                    (modAbsent ? " (no mod with the namespace '" + ns + "' is installed)" : "")
+                    (modAbsent ? ": no mod with the namespace '" + ns + "' is installed, so it waits for one" : ": check the pattern")
             );
         }
         return out;
@@ -277,8 +277,8 @@ public final class MappingCompiler {
             if (namespaces.contains(namespaceOf(source))) typos.add(source);
         }
         if (!typos.isEmpty()) {
-            log.accept("No attribute " + String.join(", ", typos) + " is registered although its mod is" +
-                " installed (source of a mapping): check the spelling");
+            log.accept("Source " + String.join(", ", typos) + " of mapping " + describe(mapping) + " is not a registered" +
+                " attribute although its mod is installed: check the spelling");
         }
     }
 
@@ -289,8 +289,8 @@ public final class MappingCompiler {
             if (wildcardCount(source) > 0) return;
         }
         log.accept(
-            "Mapping " + describe(mapping) + " has \"exclude\" but none of its sources uses a wildcard" +
-                " — exclude has no effect there"
+            "Mapping " + describe(mapping) + " has \"exclude\", which only filters wildcard (*) sources," +
+                " so it does nothing here. Remove it or use a wildcard source"
         );
     }
 
@@ -308,16 +308,16 @@ public final class MappingCompiler {
                         target +
                         "': it uses a wildcard but source '" +
                         source +
-                        "' does not, so there is nothing to substitute"
+                        "' does not, so there is nothing to put in its place. Remove the * from the target or add one to the source"
                 );
                 continue;
             }
             if (!isValidId(target, "target", log)) continue;
             if (target.equals(source)) {
                 log.accept(
-                    "Ignoring self-mapping '" +
+                    "Ignoring target '" +
                         source +
-                        "' → itself; the attribute is left unchanged"
+                        "': it is the same as the source, and an attribute cannot convert into itself. Remove that target"
                 );
                 continue;
             }
@@ -381,11 +381,11 @@ public final class MappingCompiler {
             bySource.remove(source);
         }
         log.accept(
-            "Dropped " +
+            "Dropping " +
                 inCycle.size() +
-                " mapping(s) forming a conversion cycle: " +
+                " mapping(s) that convert into each other in a loop: " +
                 String.join(", ", inCycle) +
-                " — these attributes are left unconverted so neither overwrites the other"
+                ". These attributes are left unconverted; remove one direction of the loop"
         );
     }
 
@@ -468,10 +468,10 @@ public final class MappingCompiler {
                             source +
                             "' converts into '" +
                             target +
-                            "', which itself converts into '" +
+                            "', which converts further into '" +
                             effectiveTarget(next, known) +
-                            "' with its own coefficients — only the first" +
-                            " step is applied; map it directly if you want both"
+                            "' with its own numbers: only the first step is applied. To convert '" +
+                            source + "' into '" + effectiveTarget(next, known) + "', map it there directly"
                     );
                 }
                 out.add(target);
@@ -480,8 +480,8 @@ public final class MappingCompiler {
             if (depth >= MAX_CHAIN_DEPTH) {
                 if (reported.add(source + "->depth")) {
                     log.accept(
-                        "The alias chain through '" + source + "' is longer than " + MAX_CHAIN_DEPTH +
-                            " steps; it is flattened only up to '" + target + "'"
+                        "The chain of renames starting at '" + source + "' is longer than " + MAX_CHAIN_DEPTH +
+                            " steps: it is followed only up to '" + target + "'. Map '" + source + "' to its final attribute directly"
                     );
                 }
                 out.add(target);
@@ -547,8 +547,8 @@ public final class MappingCompiler {
                 else if (namespaces.contains(namespaceOf(target))) typos.add(target);
             }
             if (!anyTarget && !typos.isEmpty() && sourceKnown) {
-                log.accept("No attribute " + String.join(", ", typos) + " is registered although its mod is" +
-                    " installed (target of '" + source + "'): check the spelling");
+                log.accept("Target " + String.join(", ", typos) + " of '" + source + "' is not a registered attribute" +
+                    " although its mod is installed: check the spelling");
             }
             // Counted only when the cause is a mod that is not installed, not a typo reported above.
             boolean sourceWaits = !sourceKnown && !namespaces.contains(namespaceOf(source));
@@ -595,20 +595,20 @@ public final class MappingCompiler {
             chosen.put(source, candidate);
             if (duplicates++ < MAX_DUPLICATE_LINES) {
                 log.accept(
-                    "Duplicate mapping for '" +
+                    "Two mappings convert '" +
                         source +
-                        "': '" +
-                        previous.mapping().primaryTarget() +
-                        "' replaced by '" +
+                        "': the one into '" +
                         candidate.mapping().primaryTarget() +
-                        "' (later datapack wins)"
+                        "' (later datapack or file) replaces the one into '" +
+                        previous.mapping().primaryTarget() +
+                        "'. Remove one of them if this is not intended"
                 );
             }
         }
         if (duplicates > MAX_DUPLICATE_LINES) {
             log.accept(
                 "... and " + (duplicates - MAX_DUPLICATE_LINES) +
-                    " more duplicate mapping(s) (later datapack wins)"
+                    " more duplicate mapping(s) (the later datapack or file wins)"
             );
         }
 
@@ -647,7 +647,7 @@ public final class MappingCompiler {
     ) {
         if (CompiledMapping.isValidId(id)) return true;
         log.accept(
-            "Skipping " + role + " '" + id + "': not a valid 'namespace:path' attribute ID"
+            "Skipping " + role + " '" + id + "': it is not a valid attribute ID. Use the form namespace:path, e.g. minecraft:armor"
         );
         return false;
     }

@@ -126,12 +126,12 @@ public record CompiledMapping(
             !Double.isFinite(conversionEquivalence) ||
             !Double.isFinite(subtractValue)
         ) {
-            return "equivalence, conversionEquivalence and subtractValue must be finite numbers";
+            return "equivalence, conversionEquivalence and subtractValue must be finite numbers (not NaN or Infinity)";
         }
         if (equivalence == 0.0) {
             // Attribute values are multiplied by equivalence and, when conversionEquivalence is left
             // at 0, item bonuses are divided by it.
-            return "equivalence is 0: values would be multiplied (or divided) by 0";
+            return "equivalence is 0, so values would be multiplied (or divided) by 0. Set it to a non-zero number, e.g. 1.0";
         }
         if (!MODES.contains(mode)) {
             return "unknown mode '" + mode + "'; use one of " + String.join(", ", MODES);

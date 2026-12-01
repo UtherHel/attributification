@@ -22,7 +22,7 @@ public final class NetworkEvent {
         // Runs the task on the main thread of the receiving side; a failure is logged, not lost
         public void enqueueWork(Runnable task) {
             context.workHandler().submitAsync(task).exceptionally(e -> {
-                AttributificationLogger.error("Attributification network task failed", e);
+                AttributificationLogger.error("Could not handle a mapping editor or mapping sync packet; please report this with the error below", e);
                 return null;
             });
         }

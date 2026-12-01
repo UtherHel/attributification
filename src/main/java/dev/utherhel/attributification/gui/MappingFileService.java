@@ -182,7 +182,7 @@ public final class MappingFileService {
                 return readResult(id, readLimited(in));
             }
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Failed to read mapping file " + id + ": " + e.getMessage());
+            AttributificationLogger.warn("Could not read mapping file " + id + " for the editor: " + AttributificationLogger.reason(e));
             return new Read(fail(Status.IO_ERROR, id), null);
         }
     }
@@ -246,10 +246,10 @@ public final class MappingFileService {
             }
             Files.write(file, bytes);
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.error("Failed to save mapping file " + id + ": " + e.getMessage());
+            AttributificationLogger.error("Could not save mapping file " + id + " to the world datapack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
-        AttributificationLogger.info("Saved mapping file: " + id);
+        AttributificationLogger.info("Saved mapping file " + id + " to the world datapack");
         return applyChanges(server, newNamespace) ? ok(id, KEY_SAVED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
@@ -269,10 +269,10 @@ public final class MappingFileService {
             }
             Files.delete(file); // a symbolic link itself goes, never its target
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.error("Failed to delete mapping file " + id + ": " + e.getMessage());
+            AttributificationLogger.error("Could not delete mapping file " + id + " from the world datapack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
-        AttributificationLogger.info("Deleted mapping file: " + id);
+        AttributificationLogger.info("Deleted mapping file " + id + " from the world datapack");
         return applyChanges(server, false) ? ok(id, KEY_DELETED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
@@ -306,7 +306,7 @@ public final class MappingFileService {
             }
             count = LegacyMappingConverter.convertAndSave(configDir, file);
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Failed to prepare world datapack: " + e.getMessage());
+            AttributificationLogger.warn("Could not prepare the world datapack for the converted legacy mappings (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
         if (count <= 0) {
@@ -393,7 +393,7 @@ public final class MappingFileService {
             packs.reload();
             if (!packs.getAvailableIds().contains(PACK_ID)) {
                 PACK_RELOAD_RUNNING.set(false);
-                AttributificationLogger.warn("The world datapack " + PACK_ID + " is not available; run /reload");
+                AttributificationLogger.warn("The world datapack " + PACK_ID + " was not found after the change, so it is not applied yet: run /reload");
                 return false;
             }
             Collection<String> selected = new ArrayList<>(packs.getSelectedIds());
@@ -405,7 +405,7 @@ public final class MappingFileService {
             server.reloadResources(selected).whenComplete((done, error) -> {
                 PACK_RELOAD_RUNNING.set(false);
                 if (error != null) {
-                    AttributificationLogger.warn("Failed to reload datapacks: " + error.getMessage() + "; run /reload");
+                    AttributificationLogger.warn("Reloading the datapacks failed (" + AttributificationLogger.reason(error) + "): the change is not applied yet, run /reload");
                 }
                 if (packReloadAfterPackReload) {
                     // One more full reload (it also reloads the mappings); only a save made during it
@@ -421,7 +421,7 @@ public final class MappingFileService {
             return true;
         } catch (RuntimeException e) {
             PACK_RELOAD_RUNNING.set(false);
-            AttributificationLogger.warn("Failed to enable the world datapack " + PACK_ID + ": " + e.getMessage());
+            AttributificationLogger.warn("Could not enable the world datapack " + PACK_ID + " (" + AttributificationLogger.reason(e) + "): run /datapack enable \"" + PACK_ID + "\"");
             return false;
         }
     }
@@ -519,7 +519,7 @@ public final class MappingFileService {
                 }
             }
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Failed to list world datapack mappings: " + e.getMessage());
+            AttributificationLogger.warn("Could not list the mapping files of the world datapack: " + AttributificationLogger.reason(e));
         }
         return ids;
     }
@@ -548,8 +548,8 @@ public final class MappingFileService {
             existing = existing.getParent();
         }
         if (existing == null || !existing.toRealPath().startsWith(realRoot)) {
-            AttributificationLogger.warn("Refusing a mapping file path that leaves the world datapack: "
-                + MappingFileNames.forLog(String.valueOf(root.relativize(path))));
+            AttributificationLogger.warn("Refusing to change " + MappingFileNames.forLog(String.valueOf(root.relativize(path)))
+                + ": the path leads outside the world datapack (through a link)");
             return false;
         }
         return true;
@@ -651,6 +651,6 @@ public final class MappingFileService {
     }
 
     private static void logRejected(String fileId) {
-        AttributificationLogger.warn("Rejected mapping file id: " + MappingFileNames.forLog(fileId));
+        AttributificationLogger.warn("Rejected a mapping editor request for the file '" + MappingFileNames.forLog(fileId) + "': expected namespace/name.json with a-z, 0-9, _ and - only");
     }
 }

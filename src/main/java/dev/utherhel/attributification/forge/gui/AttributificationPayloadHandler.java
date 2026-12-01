@@ -206,7 +206,7 @@ public final class AttributificationPayloadHandler {
 
         String id = MappingFileNames.toValidId(msg.fileName());
         if (id == null) {
-            AttributificationLogger.warn("Rejected mapping file id: " + requested);
+            AttributificationLogger.warn("Rejected a mapping editor request for the file '" + MappingFileNames.forLog(requested) + "': expected namespace/name.json with a-z, 0-9, _ and - only");
             sendResult(player, OP_READ, "", false, MappingFileService.KEY_INVALID_NAME);
             return;
         }

@@ -151,7 +151,7 @@ public final class MappingLoader {
         List<String> knownIds = List.of();
         if (result.isEmpty()) {
             AttributificationLogger.info(
-                "No datapack mappings found — attribute unification is inactive"
+                "No attribute mappings found in the datapacks (data/<namespace>/attributification/mappings/*.json): no attributes are converted"
             );
             compiled = List.of();
         } else {
@@ -174,7 +174,7 @@ public final class MappingLoader {
                     result.size() +
                     " attribute mappings from datapacks (" +
                     compiled.size() +
-                    " after expansion)"
+                    " after expanding wildcards)"
             );
             summarize(result.size(), compiled, knownIds, problems);
         }
@@ -204,14 +204,14 @@ public final class MappingLoader {
             }
             JsonElement parsed = GSON.fromJson(text, JsonElement.class);
             if (parsed == null || !parsed.isJsonObject()) {
-                AttributificationLogger.warn(fileId + " is not a JSON object like {\"mappings\": [...]}: skipped");
+                AttributificationLogger.warn("Skipping file " + fileId + ": it is not a JSON object. Write it as {\"mappings\": [ ... ]}");
                 problems[0]++;
                 return out;
             }
             JsonObject root = parsed.getAsJsonObject();
             JsonElement list = root.get("mappings");
             if (list == null || !list.isJsonArray()) {
-                AttributificationLogger.warn(fileId + " has no \"mappings\" list: skipped");
+                AttributificationLogger.warn("Skipping file " + fileId + ": it has no \"mappings\" list. Put the mappings in {\"mappings\": [ ... ]}");
                 problems[0]++;
                 return out;
             }
@@ -219,9 +219,9 @@ public final class MappingLoader {
             int index = 0;
             for (JsonElement elem : list.getAsJsonArray()) {
                 index++;
-                String where = fileId + ", mapping " + index;
+                String where = "mapping #" + index + " in " + fileId;
                 if (elem == null || !elem.isJsonObject()) {
-                    AttributificationLogger.warn(where + " is not a JSON object: skipped");
+                    AttributificationLogger.warn("Skipping " + where + ": it is not a JSON object. Write it as {\"source\": \"...\", \"target\": \"...\"}");
                     problems[0]++;
                     continue;
                 }
@@ -235,7 +235,7 @@ public final class MappingLoader {
         } catch (Exception | StackOverflowError e) {
             // StackOverflowError: absurdly deep nesting; the parser recurses per level.
             AttributificationLogger.warn(
-                "Could not read " + fileId + " (is it valid JSON?): " + describe(e)
+                "Skipping file " + fileId + ": it could not be read as JSON (" + describe(e) + "). Fix it and run /reload"
             );
             problems[0]++;
         }
@@ -250,7 +250,7 @@ public final class MappingLoader {
         }
         if (bytes.length > MAX_FILE_BYTES) {
             AttributificationLogger.warn(
-                fileId + " is larger than " + (MAX_FILE_BYTES / (1024 * 1024)) + " MB: skipped"
+                "Skipping file " + fileId + ": it is larger than " + (MAX_FILE_BYTES / (1024 * 1024)) + " MB. Split it into smaller files"
             );
             return null;
         }
@@ -301,9 +301,8 @@ public final class MappingLoader {
             }
         } catch (Exception e) {
             AttributificationLogger.warn(
-                "Could not read the attribute registry, wildcard sources will" +
-                    " not expand: " +
-                    e.getMessage()
+                "Could not read the list of registered attributes (" + describe(e) + "): mappings with a" +
+                    " wildcard (*) source match nothing until the next /reload"
             );
         }
         return ids;
@@ -321,7 +320,7 @@ public final class MappingLoader {
             for (String key : obj.keySet()) {
                 if (!FIELDS.contains(key)) {
                     AttributificationLogger.warn(
-                        "Unknown field '" + key + "' in " + fileId + " (ignored)" + suggest(key, FIELDS)
+                        "Ignoring unknown field '" + key + "' in " + fileId + suggest(key, FIELDS)
                     );
                 }
             }
@@ -333,7 +332,7 @@ public final class MappingLoader {
             readIds(obj, "source", false, sources, fileId);
             if (sources.isEmpty()) {
                 AttributificationLogger.warn(
-                    "Skipping mapping with empty sources in " + fileId
+                    "Skipping " + fileId + ": it has no source. Add \"source\": \"namespace:path\""
                 );
                 return null;
             }
@@ -345,7 +344,7 @@ public final class MappingLoader {
             readIds(obj, "target", true, targets, fileId);
             if (targets.isEmpty()) {
                 AttributificationLogger.warn(
-                    "Skipping mapping with empty targets in " + fileId
+                    "Skipping " + fileId + ": it has no target. Add \"target\": \"namespace:path\""
                 );
                 return null;
             }
@@ -380,13 +379,13 @@ public final class MappingLoader {
             // NaN / Infinity (the lenient parser accepts them), equivalence 0, unknown mode or operation.
             String problem = mapping.valueError();
             if (problem != null) {
-                AttributificationLogger.warn("Skipping mapping in " + where + ": " + problem);
+                AttributificationLogger.warn("Skipping " + where + ": " + problem);
                 return null;
             }
             return mapping;
         } catch (Exception e) {
             AttributificationLogger.warn(
-                "Failed to parse mapping in " + fileId + ": " + describe(e)
+                "Skipping " + fileId + ": it could not be read (" + describe(e) + "). Check its fields and values"
             );
             return null;
         }
@@ -409,13 +408,13 @@ public final class MappingLoader {
         }
         for (JsonElement item : items) {
             if (item == null || item.isJsonNull()) {
-                AttributificationLogger.warn("'" + key + "' in " + where + " contains null (ignored)");
+                AttributificationLogger.warn("Ignoring null in '" + key + "' of " + where + ": remove it or write an attribute ID");
                 continue;
             }
             if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
                 AttributificationLogger.warn(
-                    "'" + key + "' in " + where + " must hold attribute IDs as strings, found " + shorten(item) +
-                        " (ignored)"
+                    "Ignoring " + shorten(item) + " in '" + key + "' of " + where +
+                        ": attribute IDs must be strings like \"minecraft:armor\""
                 );
                 continue;
             }
@@ -447,7 +446,7 @@ public final class MappingLoader {
                 }
             }
         }
-        AttributificationLogger.warn("Skipping mapping in " + where + ": '" + key + "' must be a number, found " +
+        AttributificationLogger.warn("Skipping " + where + ": '" + key + "' must be a number like 1.5, found " +
             shorten(e));
         return null;
     }
@@ -457,7 +456,7 @@ public final class MappingLoader {
         JsonElement e = obj.get(key);
         if (e == null || e.isJsonNull()) return def;
         if (e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()) return e.getAsString();
-        AttributificationLogger.warn("Skipping mapping in " + where + ": '" + key + "' must be a string, found " +
+        AttributificationLogger.warn("Skipping " + where + ": '" + key + "' must be text in quotes, found " +
             shorten(e));
         return null;
     }
@@ -478,7 +477,7 @@ public final class MappingLoader {
                 best = option;
             }
         }
-        return best == null ? "" : ", did you mean '" + best + "'?";
+        return best == null ? ": check the spelling or remove it" : ": did you mean '" + best + "'?";
     }
 
     private static int distance(String a, String b) {

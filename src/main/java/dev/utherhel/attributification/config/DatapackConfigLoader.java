@@ -111,7 +111,7 @@ public final class DatapackConfigLoader {
             JsonElement parsed = JsonParser.parseReader(reader);
             if (parsed == null || !parsed.isJsonObject()) {
                 AttributificationLogger.warn(
-                    "Datapack config " + where + " is not a JSON object: skipped"
+                    "Skipping datapack config " + where + ": it is not a JSON object. Write it as {\"logLevel\": \"WARNINGS\"}"
                 );
                 return false;
             }
@@ -130,14 +130,14 @@ public final class DatapackConfigLoader {
                 } catch (IllegalArgumentException e) {
                     AttributificationLogger.warn(
                         "Unknown logLevel '" + levelStr + "' in " + where +
-                            " (use NONE, ERRORS, WARNINGS or ALL)"
+                            ": use NONE, ERRORS, WARNINGS or ALL. The log level from the mod config is used"
                     );
                 }
             }
             return true;
         } catch (Exception e) {
             AttributificationLogger.warn(
-                "Failed to parse datapack config from " + where + ": " + e
+                "Skipping datapack config " + where + ": it could not be read (" + e + "). Fix it and run /reload"
             );
             return false;
         }

@@ -93,7 +93,7 @@ public final class LegacyMappingConverter {
         if (root == null) return 0;
         List<JsonObject> converted = convertAll(root, legacyFile, true);
         if (converted.isEmpty()) {
-            AttributificationLogger.warn("No convertible mappings in " + legacyFile);
+            AttributificationLogger.warn("Nothing converted: no entry in " + legacyFile + " could be converted (see the warnings above)");
             return 0;
         }
 
@@ -109,7 +109,7 @@ public final class LegacyMappingConverter {
                 } else {
                     target = freeOutputName(outputPath);
                     AttributificationLogger.warn(
-                        outputPath + " exists but is not a mapping file; writing " + target.getFileName() + " instead"
+                        outputPath + " already exists and is not a mapping file, so it is left as is: the converted mappings go to " + target.getFileName()
                     );
                 }
             }
@@ -132,7 +132,7 @@ public final class LegacyMappingConverter {
                 writeAtomically(target, GSON.toJson(rootOut));
             }
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.error("Failed to write converted legacy mappings to " + outputPath, e);
+            AttributificationLogger.error("Could not write the converted legacy mappings to " + outputPath + " (" + e + "): check that the world folder is writable");
             return 0;
         }
         AttributificationLogger.info(
@@ -146,7 +146,7 @@ public final class LegacyMappingConverter {
             Files.move(legacyFile, renamed);
         } catch (IOException | RuntimeException e) {
             AttributificationLogger.warn(
-                "Converted, but could not rename " + legacyFile + " (rename or delete it by hand): " + e
+                "The legacy mappings were converted, but " + legacyFile + " could not be renamed (" + e + "): rename or delete it by hand, or it will be offered for conversion again"
             );
         }
         return converted.size();
@@ -159,12 +159,12 @@ public final class LegacyMappingConverter {
         try {
             JsonElement parsed = parseLenient(Files.readString(legacyFile, StandardCharsets.UTF_8));
             if (parsed == null || !parsed.isJsonObject()) {
-                AttributificationLogger.warn("Legacy config " + legacyFile + " is not a JSON object: skipped");
+                AttributificationLogger.warn("Skipping legacy config " + legacyFile + ": it is not a JSON object, so there is nothing to convert. Fix or remove the file");
                 return null;
             }
             return parsed.getAsJsonObject();
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Failed to read legacy config " + legacyFile + ": " + e);
+            AttributificationLogger.warn("Could not read legacy config " + legacyFile + " (" + e + "): nothing is converted. Fix or remove the file");
             return null;
         }
     }
@@ -178,7 +178,7 @@ public final class LegacyMappingConverter {
                 if (m != null && m.isJsonArray()) return m.getAsJsonArray();
             }
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Failed to read " + file + ": " + e);
+            AttributificationLogger.warn("Could not read " + file + " (" + e + "): it is treated as not a mapping file");
         }
         return null;
     }
@@ -205,24 +205,24 @@ public final class LegacyMappingConverter {
         JsonElement arrayElement = root.get(name);
         if (arrayElement == null || arrayElement.isJsonNull()) return;
         if (!arrayElement.isJsonArray()) {
-            if (log) AttributificationLogger.warn(legacyFile + ": \"" + name + "\" is not a list: skipped");
+            if (log) AttributificationLogger.warn("Skipping \"" + name + "\" in " + legacyFile + ": it must be a list [ ... ]");
             return;
         }
         int index = 0;
         for (JsonElement elem : arrayElement.getAsJsonArray()) {
             index++;
-            String where = legacyFile.getFileName() + ", " + name + " #" + index;
+            String where = name + " #" + index + " in " + legacyFile.getFileName();
             // a trailing comma reads as a null element in lenient mode
             if (elem == null || elem.isJsonNull()) continue;
             if (!elem.isJsonObject()) {
-                if (log) AttributificationLogger.warn(where + " is not an object: skipped");
+                if (log) AttributificationLogger.warn("Skipping " + where + ": it is not a JSON object");
                 continue;
             }
             try {
                 JsonObject entry = convertEntry(elem.getAsJsonObject(), isStatic, where, log);
                 if (entry != null) out.add(entry);
             } catch (RuntimeException e) {
-                if (log) AttributificationLogger.warn(where + " could not be converted: " + e);
+                if (log) AttributificationLogger.warn("Skipping " + where + ": it could not be converted (" + e + ")");
             }
         }
     }
@@ -232,7 +232,7 @@ public final class LegacyMappingConverter {
         Set<String> unknown = new TreeSet<>(old.keySet());
         unknown.removeAll(KNOWN_KEYS);
         if (log && !unknown.isEmpty()) {
-            AttributificationLogger.warn(where + ": unknown keys " + unknown + " are not converted");
+            AttributificationLogger.warn(where + ": the unknown keys " + unknown + " are left out of the converted mapping");
         }
 
         Set<String> sources = new LinkedHashSet<>();
@@ -240,7 +240,7 @@ public final class LegacyMappingConverter {
         addAll(sources, old, "sources", false);
         List<String> targets = new ArrayList<>(new LinkedHashSet<>(collect(old, "targetAttribute", "targets")));
         if (sources.isEmpty() || targets.isEmpty()) {
-            if (log) AttributificationLogger.warn(where + " has no " + (sources.isEmpty() ? "source" : "target") + ": skipped");
+            if (log) AttributificationLogger.warn("Skipping " + where + ": it has no " + (sources.isEmpty() ? "source (sourceAttribute)" : "target (targetAttribute)"));
             return null;
         }
 
@@ -288,7 +288,7 @@ public final class LegacyMappingConverter {
                     equivalence = 1.0;
                     comments.add("equivalence 0 replaced with 1.0: a " + mode + " mapping does not use it");
                 } else {
-                    if (log) AttributificationLogger.warn(where + " has equivalence 0: the converted mapping is skipped until it is set");
+                    if (log) AttributificationLogger.warn(where + " has equivalence 0: it is converted, but the new mapping is skipped until you set a non-zero equivalence");
                     comments.add("equivalence is 0, so this mapping is skipped; set a non-zero equivalence");
                 }
             }
@@ -296,7 +296,7 @@ public final class LegacyMappingConverter {
             entry.addProperty("conversionEquivalence", conversionEquivalence);
             entry.addProperty("mode", mode);
             if (flags.size() > 1) {
-                if (log) AttributificationLogger.warn(where + " has several modes set " + flags + ": converted as " + mode);
+                if (log) AttributificationLogger.warn(where + " has several modes set " + flags + ": converted as " + mode + "; check that this is the intended one");
                 comments.add("The legacy entry had several modes set " + flags + "; converted as " + mode);
             }
 
@@ -305,7 +305,7 @@ public final class LegacyMappingConverter {
             try {
                 op = OperationConversionType.valueOf(op).name();
             } catch (IllegalArgumentException e) {
-                if (log) AttributificationLogger.warn(where + ": unknown operationConversion '" + op + "', using DEFAULT");
+                if (log) AttributificationLogger.warn(where + ": unknown operationConversion '" + op + "', converted as DEFAULT; set the intended one in the converted file");
                 comments.add("Unknown legacy operationConversion '" + op + "' replaced with DEFAULT");
                 op = OperationConversionType.DEFAULT.name();
             }

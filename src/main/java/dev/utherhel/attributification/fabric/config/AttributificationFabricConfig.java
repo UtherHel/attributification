@@ -60,9 +60,9 @@ public class AttributificationFabricConfig implements AttributificationConfig {
                             this.logLevel = LogLevel.valueOf(levelStr.trim().toUpperCase(java.util.Locale.ROOT));
                         } catch (IllegalArgumentException e) {
                             AttributificationLogger.warn(
-                                "Unknown logLevel '" +
+                                "Unknown debug.logLevel '" +
                                     levelStr +
-                                    "' (use NONE, ERRORS, WARNINGS or ALL), using WARNINGS"
+                                    "' in " + CONFIG_PATH + ": use NONE, ERRORS, WARNINGS or ALL. Using WARNINGS for now"
                             );
                             this.logLevel = LogLevel.WARNINGS;
                         }
@@ -73,10 +73,11 @@ public class AttributificationFabricConfig implements AttributificationConfig {
                 );
             } catch (Exception e) {
                 AttributificationLogger.error(
-                    "Failed to load config from " +
+                    "Could not read the config " +
                         CONFIG_PATH +
-                        ": " +
-                        e.getMessage()
+                        " (" +
+                        AttributificationLogger.reason(e) +
+                        "): fix the JSON, or delete the file to recreate it"
                 );
                 AttributificationLogger.info("Keeping log level " + logLevel);
             }
@@ -103,10 +104,10 @@ public class AttributificationFabricConfig implements AttributificationConfig {
             AttributificationLogger.info("Saved config to " + CONFIG_PATH);
         } catch (IOException e) {
             AttributificationLogger.error(
-                "Failed to save config to " +
+                "Could not save the config " +
                     CONFIG_PATH +
                     ": " +
-                    e.getMessage()
+                    AttributificationLogger.reason(e)
             );
         }
     }

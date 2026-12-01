@@ -201,7 +201,7 @@ public final class AttributificationPayloadHandler {
 
             String id = MappingFileNames.toValidId(payload.fileName());
             if (id == null) {
-                AttributificationLogger.warn("Rejected mapping file id: " + requested);
+                AttributificationLogger.warn("Rejected a mapping editor request for the file '" + MappingFileNames.forLog(requested) + "': expected namespace/name.json with a-z, 0-9, _ and - only");
                 sendResult(player, OP_READ, "", false, MappingFileService.KEY_INVALID_NAME);
                 return;
             }
@@ -383,7 +383,7 @@ public final class AttributificationPayloadHandler {
      ^/
     private static void runOnMain(IPayloadContext context, Runnable task) {
         context.enqueueWork(task).exceptionally(e -> {
-            AttributificationLogger.error("Attributification network task failed", e);
+            AttributificationLogger.error("Could not handle a mapping editor or mapping sync packet; please report this with the error below", e);
             return null;
         });
     }
