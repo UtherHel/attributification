@@ -38,6 +38,10 @@ import net.minecraft.world.item.Items;
 final class Scenarios {
     private static final String ZOMBIE = "mt_attr_zombie";
     private static final String ZOMBIE_R = "mt_attr_zombie_r";
+    private static final String ZOMBIE_FR = "mt_attr_zombie_fr";
+
+    /** max_health of the full_replacement_direct zombie before any armor modifier was added. */
+    private static double fullReplacementHealth;
 
     private Scenarios() {
     }
@@ -191,6 +195,47 @@ final class Scenarios {
                     near("attack_knockback value after setBaseValue(14) on it", regression(srv).getAttributeValue(Attributes.ATTACK_KNOCKBACK), 14))
                 .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_R + "]"));
         }
+        fullReplacementDirect(s);
+    }
+
+    /**
+     * fullReplacement (armor -> max_health, conversion 1): a modifier added straight to the source instance, as
+     * accessories, effects and other mods do, must reach the target converted (+6 armor = +6 max_health) while
+     * armor stays at its base, and removing it from the source must take it off the target again.
+     */
+    static void fullReplacementDirect(Script<MinecraftServer> s) {
+        if (!s.scene("full_replacement_direct")) return;
+        s.run(srv -> {
+            Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_FR + "]",
+                "summon minecraft:zombie 4 -60 4 {NoAI:1b,Silent:1b,PersistenceRequired:1b,Tags:[\"" + ZOMBIE_FR + "\"]}");
+            LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+            z.getAttribute(Attributes.ARMOR).setBaseValue(2);
+            fullReplacementHealth = z.getAttributeValue(Attributes.MAX_HEALTH);
+        })
+            .check("direct_modifier_moves_to_target", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                z.getAttribute(Attributes.ARMOR).addTransientModifier(TestCompat.modifier("fr_direct", 6, false));
+                String r = near("max_health after +6 armor added on the armor instance", z.getAttributeValue(Attributes.MAX_HEALTH),
+                    fullReplacementHealth + 6);
+                if (r != null) return r;
+                r = near("armor value (frozen at its base 2)", z.getAttributeValue(Attributes.ARMOR), 2);
+                if (r != null) return r;
+                r = near("armor instance value (the modifier is not on it)", z.getAttribute(Attributes.ARMOR).getValue(), 2);
+                return r != null ? r : near("armor base", z.getAttributeBaseValue(Attributes.ARMOR), 2);
+            })
+            .check("direct_modifier_readd_replaces", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                z.getAttribute(Attributes.ARMOR).addTransientModifier(TestCompat.modifier("fr_direct", 8, false));
+                return near("max_health after re-adding the armor modifier as +8", z.getAttributeValue(Attributes.MAX_HEALTH),
+                    fullReplacementHealth + 8);
+            })
+            .check("direct_modifier_removed_from_target", srv -> {
+                LivingEntity z = Probe.living(srv, ZOMBIE_FR);
+                z.getAttribute(Attributes.ARMOR).removeModifier(TestCompat.modifier("fr_direct", 8, false));
+                String r = near("max_health after removing the armor modifier", z.getAttributeValue(Attributes.MAX_HEALTH), fullReplacementHealth);
+                return r != null ? r : near("armor after the removal", z.getAttributeValue(Attributes.ARMOR), 2);
+            })
+            .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_FR + "]"));
     }
 
     static void player(Script<MinecraftServer> s) {
