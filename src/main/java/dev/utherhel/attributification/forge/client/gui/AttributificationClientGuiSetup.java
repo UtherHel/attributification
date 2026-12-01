@@ -10,7 +10,9 @@ import dev.utherhel.attributification.gui.network.RequestMappingFilesPayload;
 import dev.utherhel.attributification.gui.network.SaveMappingFilePayload;
 import dev.utherhel.attributification.forge.gui.AttributificationPayloadHandler;
 //? if forge {
-/^import net.minecraftforge.api.distmarker.Dist;
+/^import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 ^///?} else {
 import net.neoforged.api.distmarker.Dist;
@@ -22,36 +24,45 @@ public final class AttributificationClientGuiSetup {
 
     private AttributificationClientGuiSetup() {}
 
+    // A server without the mod may be joined (acceptMissingOr): nothing is sent to it
+    private static void sendToServer(Object message) {
+        //? if forge {
+        /^ClientPacketListener connection = Minecraft.getInstance().getConnection();
+        if (connection == null || !AttributificationPayloadHandler.CHANNEL.isRemotePresent(connection.getConnection())) return;
+        ^///?}
+        AttributificationPayloadHandler.CHANNEL.sendToServer(message);
+    }
+
     public static void init() {
         MappingsScreen.callbacks = new MappingsScreen.Callbacks() {
             @Override
             public void requestFiles() {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new RequestMappingFilesPayload());
+                sendToServer(new RequestMappingFilesPayload());
             }
 
             @Override
             public void requestFileContent(String fileName) {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new RequestMappingFileContentPayload(fileName));
+                sendToServer(new RequestMappingFileContentPayload(fileName));
             }
 
             @Override
             public void saveFile(String fileName, String jsonContent) {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new SaveMappingFilePayload(fileName, jsonContent));
+                sendToServer(new SaveMappingFilePayload(fileName, jsonContent));
             }
 
             @Override
             public void deleteFile(String fileName) {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new DeleteMappingFilePayload(fileName));
+                sendToServer(new DeleteMappingFilePayload(fileName));
             }
 
             @Override
             public void requestAttributesList() {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new RequestAttributesListPayload());
+                sendToServer(new RequestAttributesListPayload());
             }
 
             @Override
             public void convertLegacyMappings() {
-                AttributificationPayloadHandler.CHANNEL.sendToServer(new ConvertLegacyMappingsPayload());
+                sendToServer(new ConvertLegacyMappingsPayload());
             }
         };
 
@@ -60,16 +71,20 @@ public final class AttributificationClientGuiSetup {
         AttributificationPayloadHandler.fileContentHandler = (n, c) -> MappingsScreen.deliverFileContent(n, c);
         AttributificationPayloadHandler.attributesHandler = MappingsScreen::deliverAttributes;
         AttributificationPayloadHandler.legacyCountHandler = MappingsScreen::deliverLegacyCount;
+        AttributificationPayloadHandler.opResultHandler = r ->
+            MappingsScreen.deliverOpResult(r.op(), r.fileId(), r.ok(), r.messageKey());
 
-        // the server's mappings stop applying when the client leaves the server
+        // the server's mappings and the editor's state stop applying when the client leaves the server
         //? if forge {
         /^net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(
-            (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
+            (net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
         ^///?} else {
         net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
-            (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) ->
+            (net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut e) -> {
         //?}
-                dev.utherhel.attributification.attribute.MappingSync.clear());
+                dev.utherhel.attributification.attribute.MappingSync.resetClient();
+                MappingsScreen.resetClientState();
+            });
     }
 }
 *///?}

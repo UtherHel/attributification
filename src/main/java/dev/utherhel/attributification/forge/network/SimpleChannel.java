@@ -5,12 +5,14 @@ package dev.utherhel.attributification.forge.network;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlerEvent;
 import net.neoforged.neoforge.network.registration.IPayloadRegistrar;
 
@@ -28,15 +30,19 @@ public final class SimpleChannel {
         this.version = version;
     }
 
+    // The direction is required: a message is accepted only on the side it is meant for
     public <T> void registerMessage(
         int index,
         Class<T> type,
         BiConsumer<T, FriendlyByteBuf> encoder,
         Function<FriendlyByteBuf, T> decoder,
-        BiConsumer<T, Supplier<NetworkEvent.Context>> handler
+        BiConsumer<T, Supplier<NetworkEvent.Context>> handler,
+        Optional<NetworkDirection> direction
     ) {
+        NetworkDirection flow = direction.orElseThrow(() ->
+            new IllegalArgumentException("Message " + type.getName() + " needs a direction"));
         ResourceLocation id = new ResourceLocation(name.getNamespace(), name.getPath() + "/" + index);
-        Message<T> message = new Message<>(id, encoder, decoder, handler);
+        Message<T> message = new Message<>(id, flow, encoder, decoder, handler);
         messages.add(message);
         byType.put(type, message);
     }
@@ -49,8 +55,12 @@ public final class SimpleChannel {
         }
     }
 
+    // Sent only if the player's client has the payload's channel (it is optional)
     public <T> void send(PacketDistributor.Target target, T message) {
-        net.neoforged.neoforge.network.PacketDistributor.PLAYER.with(target.player()).send(wrap(message));
+        Packet<T> packet = wrap(message);
+        ServerPlayer player = target.player();
+        if (player == null || player.connection == null || !player.connection.isConnected(packet.id())) return;
+        net.neoforged.neoforge.network.PacketDistributor.PLAYER.with(player).send(packet);
     }
 
     public <T> void sendToServer(T message) {
@@ -78,19 +88,29 @@ public final class SimpleChannel {
 
     record Message<T>(
         ResourceLocation id,
+        NetworkDirection direction,
         BiConsumer<T, FriendlyByteBuf> encoder,
         Function<FriendlyByteBuf, T> decoder,
         BiConsumer<T, Supplier<NetworkEvent.Context>> handler
     ) {
         void register(IPayloadRegistrar registrar) {
+            // A handler only for the side the message goes to: the other side rejects it
             registrar.<Packet<T>>play(
                 id,
                 buf -> new Packet<>(this, decoder.apply(buf)),
-                (packet, context) -> {
-                    NetworkEvent.Context ctx = new NetworkEvent.Context(context);
-                    handler.accept(packet.value(), () -> ctx);
+                builder -> {
+                    if (direction == NetworkDirection.PLAY_TO_CLIENT) {
+                        builder.client(this::handle);
+                    } else {
+                        builder.server(this::handle);
+                    }
                 }
             );
+        }
+
+        private void handle(Packet<T> packet, net.neoforged.neoforge.network.handling.PlayPayloadContext context) {
+            NetworkEvent.Context ctx = new NetworkEvent.Context(context);
+            handler.accept(packet.value(), () -> ctx);
         }
     }
 }

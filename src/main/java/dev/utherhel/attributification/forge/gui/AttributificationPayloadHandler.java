@@ -1,56 +1,44 @@
 package dev.utherhel.attributification.forge.gui;
 
 //? if forge || (neoforge && <1.20.5) {
-/*import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import dev.utherhel.attributification.Attributifaction;
+/*import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributificationLogger;
-import dev.utherhel.attributification.attribute.MappingLoader;
-import dev.utherhel.attributification.config.LegacyMappingConverter;
 import dev.utherhel.attributification.gui.MappingFileNames;
+import dev.utherhel.attributification.gui.MappingFileService;
+import dev.utherhel.attributification.gui.network.AdminGate;
 import dev.utherhel.attributification.gui.network.AttributesListPayload;
 import dev.utherhel.attributification.gui.network.ConvertLegacyMappingsPayload;
 import dev.utherhel.attributification.gui.network.DeleteMappingFilePayload;
 import dev.utherhel.attributification.gui.network.LegacyMappingsFoundPayload;
 import dev.utherhel.attributification.gui.network.MappingFileContentPayload;
-import dev.utherhel.attributification.gui.network.MappingFileEntry;
 import dev.utherhel.attributification.gui.network.MappingFilesListPayload;
+import dev.utherhel.attributification.gui.network.MappingOpResultPayload;
 import dev.utherhel.attributification.gui.network.OpenGuiPayload;
 import dev.utherhel.attributification.gui.network.RequestAttributesListPayload;
 import dev.utherhel.attributification.gui.network.RequestMappingFileContentPayload;
 import dev.utherhel.attributification.gui.network.RequestMappingFilesPayload;
 import dev.utherhel.attributification.gui.network.SaveMappingFilePayload;
 import dev.utherhel.attributification.gui.network.SyncMappingsPayload;
-import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.stream.Stream;
-import net.minecraft.SharedConstants;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.packs.PackType;
-import net.minecraft.server.packs.resources.Resource;
-import net.minecraft.server.packs.resources.ResourceManager;
 //? if forge {
-/^import net.minecraftforge.api.distmarker.Dist;
-import net.minecraftforge.fml.loading.FMLPaths;
+/^import net.minecraftforge.fml.loading.FMLPaths;
 import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.NetworkEvent;
 import net.minecraftforge.network.NetworkRegistry;
 import net.minecraftforge.network.PacketDistributor;
 import net.minecraftforge.network.simple.SimpleChannel;
+import net.minecraftforge.server.ServerLifecycleHooks;
 ^///?} else {
 // NeoForge 20.4: Forge's SimpleChannel API over NeoForge payloads (forge.network)
 import dev.utherhel.attributification.forge.network.NetworkDirection;
@@ -58,22 +46,60 @@ import dev.utherhel.attributification.forge.network.NetworkEvent;
 import dev.utherhel.attributification.forge.network.NetworkRegistry;
 import dev.utherhel.attributification.forge.network.PacketDistributor;
 import dev.utherhel.attributification.forge.network.SimpleChannel;
-import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
 //?}
 
+/^*
+ * The mod's network channel on Forge 1.20.1 and NeoForge 20.4 (Forge's SimpleChannel API).
+ * <p>
+ * The client-to-server handlers are thin: operator check ({@link AdminGate}), write rate limit,
+ * then {@link MappingFileService}, then a {@link MappingOpResultPayload} for the request.
+ * A side without the mod may connect (acceptMissingOr), so nothing is sent to a player whose
+ * client does not have the channel.
+ ^/
 public final class AttributificationPayloadHandler {
 
     // 2: mapping files travel compressed, and the server sends its mappings to the clients
     private static final String PROTOCOL_VERSION = "2";
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public static final SimpleChannel CHANNEL = NetworkRegistry.ChannelBuilder
         .named(ResourceLocation.tryBuild(Attributifaction.MOD_ID, "main"))
-        .clientAcceptedVersions(PROTOCOL_VERSION::equals)
-        .serverAcceptedVersions(PROTOCOL_VERSION::equals)
+        .clientAcceptedVersions(NetworkRegistry.acceptMissingOr(PROTOCOL_VERSION))
+        .serverAcceptedVersions(NetworkRegistry.acceptMissingOr(PROTOCOL_VERSION))
         .networkProtocolVersion(() -> PROTOCOL_VERSION)
         .simpleChannel();
+
+    // Message indices: part of the protocol, never reorder or reuse them
+    private static final int MSG_OPEN_GUI = 0;
+    private static final int MSG_REQUEST_FILES = 1;
+    private static final int MSG_FILES_LIST = 2;
+    private static final int MSG_REQUEST_FILE_CONTENT = 3;
+    private static final int MSG_FILE_CONTENT = 4;
+    private static final int MSG_SAVE_FILE = 5;
+    private static final int MSG_DELETE_FILE = 6;
+    private static final int MSG_REQUEST_ATTRIBUTES = 7;
+    private static final int MSG_ATTRIBUTES_LIST = 8;
+    private static final int MSG_LEGACY_FOUND = 9;
+    private static final int MSG_SYNC_MAPPINGS = 10;
+    private static final int MSG_CONVERT_LEGACY = 11;
+    private static final int MSG_OP_RESULT = 12;
+
+    // Operation names of MappingOpResultPayload
+    public static final String OP_LIST = "list";
+    public static final String OP_READ = "read";
+    public static final String OP_SAVE = "save";
+    public static final String OP_DELETE = "delete";
+    public static final String OP_CONVERT = "convert";
+    public static final String OP_ATTRIBUTES = "attributes";
+
+    private static final String RESULT_KEY = "gui.attributification.mappings.result.";
+    public static final String KEY_OK = RESULT_KEY + "ok";
+    public static final String KEY_NO_PERMISSION = RESULT_KEY + "no_permission";
+    public static final String KEY_RATE_LIMITED = RESULT_KEY + "rate_limited";
+    public static final String KEY_INVALID_NAME = RESULT_KEY + "invalid_name";
+
+    private static final String EMPTY_FILE = "{\n  \"mappings\": []\n}";
 
     // Client-side callbacks (set by AttributificationClientGuiSetup on client only)
     public static Runnable openGuiHandler = () -> {};
@@ -81,353 +107,251 @@ public final class AttributificationPayloadHandler {
     public static BiConsumer<String, String> fileContentHandler = (n, c) -> {};
     public static Consumer<List<String>> attributesHandler = a -> {};
     public static Consumer<Integer> legacyCountHandler = c -> {};
-
-    private static int nextId = 0;
-
-    // The server the last data pack sync came from: a reload by the editor reaches its players
-    private static volatile MinecraftServer syncServer;
+    public static Consumer<MappingOpResultPayload> opResultHandler = r -> {};
 
     // OnDatapackSyncEvent: a player joined (player set) or the data packs were reloaded (player null)
     public static void onDatapackSync(MinecraftServer server, ServerPlayer joined) {
-        syncServer = server;
         if (joined != null) {
-            sendSync(joined, dev.utherhel.attributification.attribute.MappingSync.payload());
+            sendTo(joined, dev.utherhel.attributification.attribute.MappingSync.payload());
         }
     }
 
-    private static void sendSync(ServerPlayer player, SyncMappingsPayload payload) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), payload);
+    /^*
+     * Sends a message to a player if their client has this channel (a client without the mod
+     * does not). Use this for every server → client message.
+     ^/
+    public static void sendTo(ServerPlayer player, Object message) {
+        if (player == null) return;
+        //? if forge {
+        /^if (player.connection == null || !CHANNEL.isRemotePresent(player.connection.connection)) return;
+        ^///?}
+        // (on NeoForge 20.4 SimpleChannel.send itself checks the player's channel)
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), message);
     }
 
     public static void register() {
-        registerMessage(OpenGuiPayload.class, OpenGuiPayload::encode, OpenGuiPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    openGuiHandler.run();
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        // ── Server → Client ────────────────────────────────────────────
 
-        registerMessage(RequestMappingFilesPayload.class, RequestMappingFilesPayload::encode, RequestMappingFilesPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        MappingFilesListPayload response = buildFileList(player.getServer());
-                        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), response);
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_OPEN_GUI, OpenGuiPayload.class, OpenGuiPayload::encode, OpenGuiPayload::decode,
+            msg -> openGuiHandler.run());
 
-        registerMessage(MappingFilesListPayload.class, MappingFilesListPayload::encode, MappingFilesListPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    filesListHandler.accept(msg);
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_FILES_LIST, MappingFilesListPayload.class, MappingFilesListPayload::encode, MappingFilesListPayload::decode,
+            msg -> filesListHandler.accept(msg));
 
-        registerMessage(RequestMappingFileContentPayload.class, RequestMappingFileContentPayload::encode, RequestMappingFileContentPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        handleRequestFileContent(player, msg, player.getServer().getResourceManager());
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_FILE_CONTENT, MappingFileContentPayload.class, MappingFileContentPayload::encode, MappingFileContentPayload::decode,
+            msg -> fileContentHandler.accept(msg.fileName(), msg.jsonContent()));
 
-        registerMessage(MappingFileContentPayload.class, MappingFileContentPayload::encode, MappingFileContentPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    fileContentHandler.accept(msg.fileName(), msg.jsonContent());
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_ATTRIBUTES_LIST, AttributesListPayload.class, AttributesListPayload::encode, AttributesListPayload::decode,
+            msg -> attributesHandler.accept(msg.attributes()));
 
-        registerMessage(SaveMappingFilePayload.class, SaveMappingFilePayload::encode, SaveMappingFilePayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        handleSaveFile(player.getServer(), msg);
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
-
-        registerMessage(DeleteMappingFilePayload.class, DeleteMappingFilePayload::encode, DeleteMappingFilePayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        handleDeleteFile(player.getServer(), msg);
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
-
-        registerMessage(RequestAttributesListPayload.class, RequestAttributesListPayload::encode, RequestAttributesListPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        List<String> attrs = net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.keySet()
-                            .stream()
-                            .map(ResourceLocation::toString)
-                            .sorted()
-                            .toList();
-                        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new AttributesListPayload(attrs));
-
-                        Path configDir = FMLPaths.CONFIGDIR.get();
-                        int legacyCount = LegacyMappingConverter.countLegacyMappings(configDir);
-                        if (legacyCount > 0) {
-                            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new LegacyMappingsFoundPayload(legacyCount));
-                        }
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
-
-        registerMessage(AttributesListPayload.class, AttributesListPayload::encode, AttributesListPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    attributesHandler.accept(msg.attributes());
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
-
-        registerMessage(LegacyMappingsFoundPayload.class, LegacyMappingsFoundPayload::encode, LegacyMappingsFoundPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    legacyCountHandler.accept(msg.count());
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_LEGACY_FOUND, LegacyMappingsFoundPayload.class, LegacyMappingsFoundPayload::encode, LegacyMappingsFoundPayload::decode,
+            msg -> legacyCountHandler.accept(msg.count()));
 
         // The server's mappings for client-side values and tooltips (dev.utherhel.attributification.attribute.MappingSync)
-        registerMessage(SyncMappingsPayload.class, SyncMappingsPayload::encode, SyncMappingsPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
-                    dev.utherhel.attributification.attribute.MappingSync.apply(msg);
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toClient(MSG_SYNC_MAPPINGS, SyncMappingsPayload.class, SyncMappingsPayload::encode, SyncMappingsPayload::decode,
+            dev.utherhel.attributification.attribute.MappingSync::apply);
+
+        toClient(MSG_OP_RESULT, MappingOpResultPayload.class, MappingOpResultPayload::encode, MappingOpResultPayload::decode,
+            msg -> opResultHandler.accept(msg));
+
+        // After every reload of the mappings, every player gets the new ones
         dev.utherhel.attributification.attribute.MappingSync.broadcaster = payload -> {
-            MinecraftServer server = syncServer;
+            MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
             if (server == null) return;
             server.execute(() -> {
                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                    sendSync(player, payload);
+                    sendTo(player, payload);
                 }
             });
         };
 
-        registerMessage(ConvertLegacyMappingsPayload.class, ConvertLegacyMappingsPayload::encode, ConvertLegacyMappingsPayload::decode, (msg, ctx) -> {
-            ctx.get().enqueueWork(() -> {
-                if (ctx.get().getDirection() == NetworkDirection.PLAY_TO_SERVER) {
-                    ServerPlayer player = ctx.get().getSender();
-                    if (dev.utherhel.attributification.gui.network.AdminGate.isAllowed(player)) {
-                        MinecraftServer server = player.getServer();
-                        Path configDir = FMLPaths.CONFIGDIR.get();
+        // ── Client → Server ────────────────────────────────────────────
 
-                        String id = MappingFileNames.defaultId("legacy_converted.json");
-                        Path outputFile = getWorldFilePath(server, id);
+        toServer(MSG_REQUEST_FILES, RequestMappingFilesPayload.class, RequestMappingFilesPayload::encode, RequestMappingFilesPayload::decode,
+            AttributificationPayloadHandler::handleRequestFiles);
 
-                        try {
-                            ensureWorldDatapackMeta(server);
-                        } catch (IOException e) {
-                            AttributificationLogger.warn("Failed to prepare world datapack: " + e.getMessage());
-                            return;
-                        }
+        toServer(MSG_REQUEST_FILE_CONTENT, RequestMappingFileContentPayload.class, RequestMappingFileContentPayload::encode, RequestMappingFileContentPayload::decode,
+            AttributificationPayloadHandler::handleRequestFileContent);
 
-                        int count = LegacyMappingConverter.convertAndSave(configDir, outputFile);
-                        if (count > 0) {
-                            AttributificationLogger.info("Converted " + count + " legacy mappings");
-                            MappingLoader.load(server.getResourceManager());
+        toServer(MSG_SAVE_FILE, SaveMappingFilePayload.class, SaveMappingFilePayload::encode, SaveMappingFilePayload::decode,
+            AttributificationPayloadHandler::handleSaveFile);
 
-                            MappingFilesListPayload fileList = buildFileList(server);
-                            CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), fileList);
-                        }
-                    }
-                }
-            });
-            ctx.get().setPacketHandled(true);
-        });
+        toServer(MSG_DELETE_FILE, DeleteMappingFilePayload.class, DeleteMappingFilePayload::encode, DeleteMappingFilePayload::decode,
+            AttributificationPayloadHandler::handleDeleteFile);
+
+        toServer(MSG_REQUEST_ATTRIBUTES, RequestAttributesListPayload.class, RequestAttributesListPayload::encode, RequestAttributesListPayload::decode,
+            AttributificationPayloadHandler::handleRequestAttributes);
+
+        toServer(MSG_CONVERT_LEGACY, ConvertLegacyMappingsPayload.class, ConvertLegacyMappingsPayload::encode, ConvertLegacyMappingsPayload::decode,
+            AttributificationPayloadHandler::handleConvertLegacy);
     }
 
-    private static <T> void registerMessage(Class<T> clazz, BiConsumer<T, FriendlyByteBuf> encoder, java.util.function.Function<FriendlyByteBuf, T> decoder, BiConsumer<T, java.util.function.Supplier<NetworkEvent.Context>> consumer) {
-        CHANNEL.registerMessage(nextId++, clazz, encoder, decoder, consumer);
+    // ── Requests ────────────────────────────────────────────────────────
+
+    private static void handleRequestFiles(ServerPlayer sender, RequestMappingFilesPayload msg) {
+        ServerPlayer player = allowedSender(sender, OP_LIST, "");
+        if (player == null) return;
+        MinecraftServer server = player.getServer();
+        if (server == null) return;
+
+        sendFileList(player, server);
+        sendResult(player, OP_LIST, "", true, KEY_OK);
     }
 
-    private static MappingFilesListPayload buildFileList(MinecraftServer server) {
-        Map<String, MappingFileEntry> byId = new LinkedHashMap<>();
+    private static void handleRequestFileContent(ServerPlayer sender, RequestMappingFileContentPayload msg) {
+        String requested = String.valueOf(msg.fileName());
+        ServerPlayer player = allowedSender(sender, OP_READ, requested);
+        if (player == null) return;
+        MinecraftServer server = player.getServer();
+        if (server == null) return;
 
-        if (server != null) {
-            for (String id : listWorldFileIds(server)) {
-                byId.put(id, new MappingFileEntry(id, true));
-            }
-        }
-
-        ResourceManager resourceManager = server.getResourceManager();
-        if (resourceManager != null) {
-            Map<ResourceLocation, Resource> resources = resourceManager.listResources(
-                MappingFileNames.MAPPINGS_DIR,
-                path -> path.getPath().endsWith(".json")
-            );
-            for (ResourceLocation resourceId : resources.keySet()) {
-                String id = MappingFileNames.id(
-                    resourceId.getNamespace(),
-                    resourceId.getPath().substring(MappingFileNames.MAPPINGS_DIR.length() + 1)
-                );
-                byId.putIfAbsent(id, new MappingFileEntry(id, false));
-            }
-        }
-
-        List<MappingFileEntry> files = new ArrayList<>(byId.values());
-        files.sort((a, b) -> a.fileName().compareTo(b.fileName()));
-
-        return new MappingFilesListPayload(files);
-    }
-
-    private static void handleRequestFileContent(ServerPlayer player, RequestMappingFileContentPayload payload, ResourceManager resourceManager) {
-        String id = MappingFileNames.toValidId(payload.fileName());
+        String id = MappingFileNames.toValidId(msg.fileName());
         if (id == null) {
-            AttributificationLogger.warn("Rejected mapping file id: " + payload.fileName());
+            AttributificationLogger.warn("Rejected mapping file id: " + requested);
+            sendResult(player, OP_READ, requested, false, KEY_INVALID_NAME);
             return;
         }
 
-        Path worldFilePath = getWorldFilePath(player.getServer(), id);
-        if (Files.isRegularFile(worldFilePath)) {
-            try {
-                String content = Files.readString(worldFilePath, StandardCharsets.UTF_8);
-                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MappingFileContentPayload(id, content));
-                return;
-            } catch (IOException e) {
-                AttributificationLogger.warn("Failed to read " + id + ": " + e.getMessage());
-            }
-        }
-
-        ResourceLocation resourceId = ResourceLocation.tryBuild(
-            MappingFileNames.namespaceOf(id),
-            MappingFileNames.MAPPINGS_DIR + "/" + MappingFileNames.fileNameOf(id)
-        );
-        Resource resource = resourceManager == null ? null : resourceManager.getResource(resourceId).orElse(null);
-        if (resource != null) {
-            try (Reader reader = new java.io.InputStreamReader(resource.open(), StandardCharsets.UTF_8)) {
-                StringBuilder content = new StringBuilder();
-                char[] buf = new char[4096];
-                int n;
-                while ((n = reader.read(buf)) > 0) {
-                    content.append(buf, 0, n);
-                }
-                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MappingFileContentPayload(id, content.toString()));
-                return;
-            } catch (IOException e) {
-                AttributificationLogger.error("Failed to read mapping file " + id + ": " + e.getMessage());
-            }
-        }
-
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MappingFileContentPayload(id, "{\n  \"mappings\": []\n}"));
+        // The world copy wins over the built-in resource; a missing file opens as an empty one
+        Optional<String> content = MappingFileService.readFile(server, id);
+        sendTo(player, new MappingFileContentPayload(id, content.orElse(EMPTY_FILE)));
+        sendResult(player, OP_READ, id, true, KEY_OK);
     }
 
-    private static void handleSaveFile(MinecraftServer server, SaveMappingFilePayload payload) {
-        String id = MappingFileNames.toValidId(payload.fileName());
-        if (id == null) {
-            AttributificationLogger.warn("Rejected mapping file id: " + payload.fileName());
+    private static void handleSaveFile(ServerPlayer sender, SaveMappingFilePayload msg) {
+        String requested = String.valueOf(msg.fileName());
+        ServerPlayer player = allowedSender(sender, OP_SAVE, requested);
+        if (player == null) return;
+        MinecraftServer server = player.getServer();
+        if (server == null) return;
+        if (!MappingFileService.tryAcquireWrite(player)) {
+            reportWrite(player, OP_SAVE, requested, false, KEY_RATE_LIMITED);
             return;
         }
-        Path filePath = getWorldFilePath(server, id);
 
-        try {
-            JsonObject json = JsonParser.parseString(payload.jsonContent()).getAsJsonObject();
-            Files.createDirectories(filePath.getParent());
-            ensureWorldDatapackMeta(server);
-            Files.writeString(filePath, new GsonBuilder().setPrettyPrinting().create().toJson(json), StandardCharsets.UTF_8);
-            AttributificationLogger.info("Saved mapping file: " + id);
-            MappingLoader.load(server.getResourceManager());
-        } catch (Exception e) {
-            AttributificationLogger.error("Failed to save mapping file " + id + ": " + e.getMessage());
-        }
+        // The file content is unpacked only after the operator check (JsonText)
+        String json = msg.jsonContent();
+        MappingFileService.Result result = MappingFileService.save(server, msg.fileName(), json);
+        reportWrite(player, OP_SAVE, requested, result);
     }
 
-    private static void handleDeleteFile(MinecraftServer server, DeleteMappingFilePayload payload) {
-        String id = MappingFileNames.toValidId(payload.fileName());
-        if (id == null) {
-            AttributificationLogger.warn("Rejected mapping file id: " + payload.fileName());
+    private static void handleDeleteFile(ServerPlayer sender, DeleteMappingFilePayload msg) {
+        String requested = String.valueOf(msg.fileName());
+        ServerPlayer player = allowedSender(sender, OP_DELETE, requested);
+        if (player == null) return;
+        MinecraftServer server = player.getServer();
+        if (server == null) return;
+        if (!MappingFileService.tryAcquireWrite(player)) {
+            reportWrite(player, OP_DELETE, requested, false, KEY_RATE_LIMITED);
             return;
         }
-        Path filePath = getWorldFilePath(server, id);
-        try {
-            Files.deleteIfExists(filePath);
-            AttributificationLogger.info("Deleted mapping file: " + id);
-            MappingLoader.load(server.getResourceManager());
-        } catch (IOException e) {
-            AttributificationLogger.error("Failed to delete mapping file " + id + ": " + e.getMessage());
+
+        MappingFileService.Result result = MappingFileService.delete(server, msg.fileName());
+        reportWrite(player, OP_DELETE, requested, result);
+    }
+
+    private static void handleRequestAttributes(ServerPlayer sender, RequestAttributesListPayload msg) {
+        ServerPlayer player = allowedSender(sender, OP_ATTRIBUTES, "");
+        if (player == null) return;
+
+        List<String> attrs = net.minecraft.core.registries.BuiltInRegistries.ATTRIBUTE.keySet()
+            .stream()
+            .map(ResourceLocation::toString)
+            .sorted()
+            .toList();
+        sendTo(player, new AttributesListPayload(attrs));
+
+        // Legacy Fzzy Config mappings that can be converted
+        int legacyCount = MappingFileService.countLegacy(FMLPaths.CONFIGDIR.get());
+        if (legacyCount > 0) {
+            sendTo(player, new LegacyMappingsFoundPayload(legacyCount));
         }
+        sendResult(player, OP_ATTRIBUTES, "", true, KEY_OK);
     }
 
-    private static Path getWorldDatapackRoot(MinecraftServer server) {
-        return server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).resolve("datapacks/attributification_gui");
-    }
+    private static void handleConvertLegacy(ServerPlayer sender, ConvertLegacyMappingsPayload msg) {
+        ServerPlayer player = allowedSender(sender, OP_CONVERT, "");
+        if (player == null) return;
+        MinecraftServer server = player.getServer();
+        if (server == null) return;
 
-    private static Path getWorldFilePath(MinecraftServer server, String id) {
-        return getWorldDatapackRoot(server)
-            .resolve("data")
-            .resolve(MappingFileNames.namespaceOf(id))
-            .resolve(MappingFileNames.MAPPINGS_DIR)
-            .resolve(MappingFileNames.fileNameOf(id));
-    }
-
-    private static List<String> listWorldFileIds(MinecraftServer server) {
-        Path dataDir = getWorldDatapackRoot(server).resolve("data");
-        if (!Files.isDirectory(dataDir)) return List.of();
-
-        List<String> ids = new ArrayList<>();
-        try (var namespaces = Files.list(dataDir)) {
-            for (Path nsDir : namespaces.toList()) {
-                if (!Files.isDirectory(nsDir)) continue;
-                String namespace = nsDir.getFileName().toString();
-                Path mappingsDir = nsDir.resolve(MappingFileNames.MAPPINGS_DIR);
-                if (!Files.isDirectory(mappingsDir)) continue;
-
-                try (var stream = Files.list(mappingsDir)) {
-                    stream.filter(Files::isRegularFile)
-                        .map(p -> p.getFileName().toString())
-                        .filter(MappingFileNames::isValidFileName)
-                        .forEach(name -> ids.add(MappingFileNames.id(namespace, name)));
-                }
+        Path configDir = FMLPaths.CONFIGDIR.get();
+        if (!MappingFileService.tryAcquireWrite(player)) {
+            reportWrite(player, OP_CONVERT, "", false, KEY_RATE_LIMITED);
+        } else {
+            MappingFileService.Result result = MappingFileService.convertLegacy(server, configDir);
+            reportWrite(player, OP_CONVERT, "", result);
+            if (result.status() == MappingFileService.Status.OK) {
+                sendFileList(player, server);
             }
-        } catch (IOException e) {
-            AttributificationLogger.warn("Failed to list world datapack mappings: " + e.getMessage());
         }
-        return ids;
+        // Always the count that is left (0 hides the conversion offer)
+        sendTo(player, new LegacyMappingsFoundPayload(MappingFileService.countLegacy(configDir)));
     }
 
-    private static void ensureWorldDatapackMeta(MinecraftServer server) throws IOException {
-        Path meta = getWorldDatapackRoot(server).resolve("pack.mcmeta");
-        if (Files.exists(meta)) return;
+    // ── Helpers ─────────────────────────────────────────────────────────
 
-        Files.createDirectories(meta.getParent());
-        JsonObject pack = new JsonObject();
-        pack.addProperty("description", "Attributification GUI mappings");
-        pack.addProperty("pack_format", SharedConstants.getCurrentVersion().getPackVersion(PackType.SERVER_DATA));
-        JsonObject root = new JsonObject();
-        root.add("pack", pack);
-        Files.writeString(meta, new GsonBuilder().setPrettyPrinting().create().toJson(root), StandardCharsets.UTF_8);
+    /^*
+     * The sender if it is an operator; otherwise answers the request with a
+     * {@code no_permission} result (write requests also in chat) and returns null.
+     ^/
+    private static ServerPlayer allowedSender(ServerPlayer player, String op, String fileId) {
+        if (player == null) return null;
+        if (AdminGate.isAllowed(player)) return player;
+        if (isWrite(op)) {
+            reportWrite(player, op, fileId, false, KEY_NO_PERMISSION);
+        } else {
+            sendResult(player, op, fileId, false, KEY_NO_PERMISSION);
+        }
+        return null;
+    }
+
+    private static boolean isWrite(String op) {
+        return OP_SAVE.equals(op) || OP_DELETE.equals(op) || OP_CONVERT.equals(op);
+    }
+
+    private static void sendFileList(ServerPlayer player, MinecraftServer server) {
+        sendTo(player, new MappingFilesListPayload(MappingFileService.listFiles(server)));
+    }
+
+    private static void reportWrite(ServerPlayer player, String op, String requested, MappingFileService.Result result) {
+        String fileId = result.fileId() != null ? result.fileId() : requested;
+        reportWrite(player, op, fileId, result.status() == MappingFileService.Status.OK, result.messageKey());
+    }
+
+    // The result of a write: in chat and to the editor, from the same translation key
+    private static void reportWrite(ServerPlayer player, String op, String fileId, boolean ok, String messageKey) {
+        player.sendSystemMessage(Component.translatable(messageKey, fileId), false);
+        sendResult(player, op, fileId, ok, messageKey);
+    }
+
+    private static void sendResult(ServerPlayer player, String op, String fileId, boolean ok, String messageKey) {
+        sendTo(player, new MappingOpResultPayload(op, fileId, ok, messageKey));
+    }
+
+    // A server → client message, handled on the client's main thread
+    private static <T> void toClient(int index, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder,
+                                     Function<FriendlyByteBuf, T> decoder, Consumer<T> handler) {
+        CHANNEL.registerMessage(index, type, encoder, decoder, (T msg, Supplier<NetworkEvent.Context> ctx) -> {
+            NetworkEvent.Context context = ctx.get();
+            if (context.getDirection() == NetworkDirection.PLAY_TO_CLIENT) {
+                context.enqueueWork(() -> handler.accept(msg));
+            }
+            context.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+    }
+
+    // A client → server request, handled on the server's main thread with its sender
+    private static <T> void toServer(int index, Class<T> type, BiConsumer<T, FriendlyByteBuf> encoder,
+                                     Function<FriendlyByteBuf, T> decoder, BiConsumer<ServerPlayer, T> handler) {
+        CHANNEL.registerMessage(index, type, encoder, decoder, (T msg, Supplier<NetworkEvent.Context> ctx) -> {
+            NetworkEvent.Context context = ctx.get();
+            if (context.getDirection() == NetworkDirection.PLAY_TO_SERVER) {
+                ServerPlayer sender = context.getSender();
+                context.enqueueWork(() -> handler.accept(sender, msg));
+            }
+            context.setPacketHandled(true);
+        }, Optional.of(NetworkDirection.PLAY_TO_SERVER));
     }
 
     private AttributificationPayloadHandler() {}

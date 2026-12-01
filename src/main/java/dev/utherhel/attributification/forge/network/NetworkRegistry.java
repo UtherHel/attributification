@@ -6,10 +6,16 @@ import java.util.function.Supplier;
 import net.minecraft.resources.ResourceLocation;
 
 // Forge's NetworkRegistry.ChannelBuilder for SimpleChannel. The accepted-version predicates are not
-// used: NeoForge negotiates the channel by its version and lets clients without the mod join.
+// used: NeoForge negotiates the channel by its version, and the channel is optional (SimpleChannel.register),
+// so a side without the mod can connect, like acceptMissingOr on Forge.
 public final class NetworkRegistry {
 
     private NetworkRegistry() {}
+
+    // Forge's acceptMissingOr: the same version, or no channel at all on the other side
+    public static Predicate<String> acceptMissingOr(String protocolVersion) {
+        return version -> version == null || protocolVersion.equals(version);
+    }
 
     public static final class ChannelBuilder {
 
