@@ -20,7 +20,7 @@ Minecraft 1.20 - 26.3: Fabric 1.20 - 26.3, Forge 1.20.1, NeoForge 1.20.3 - 1.20.
 - **No double bonuses:** in `fullReplacement` mode every item bonus goes to the target only.
 - **Same numbers on the client:** the server sends its mappings to every player.
 - **An editor in the game** for operators: `/attributification gui`.
-- **Ready-made mappings** for Spell Power, Iron's Spells, Apothic Attributes, Obscure API, GTBC's SpellLib, Ars Nouveau, Eidolon, Goety, Lodestone, Wizard's Reborn, Ranged Weapon API, More RPG Classes and Iter RPG. A mapping for a mod you don't have does nothing.
+- **Ready-made mappings** for Spell Power, Iron's Spells, Apothic Attributes, Obscure API, GTBC's SpellLib, Ars Nouveau, Eidolon, Goety, Lodestone, Wizard's Reborn, Ranged Weapon API, More RPG Classes, Iter RPG and T.O Magic 'n Extras. A mapping for a mod you don't have does nothing.
 
 ![How to use](https://raw.githubusercontent.com/UtherHel/attributification/main/docs/desc/title-how-to-use.webp)
 
@@ -59,7 +59,7 @@ Boots with +6 Spell Power Earth now give +30% Geo Spell Power (6 / 20), or Natur
 
 The built-in mappings are `data/attributification/attributification/mappings/defaults.json` in the mod: a data pack with a file of the same path replaces it.
 
-**Mistakes are reported in the log** with the file and the mapping: a typo in an attribute ID, an unknown field or mode, a division by zero. One summary line tells how many mappings are active. The log level (`NONE`, `ERRORS`, `WARNINGS` by default, `ALL`) is `debug.logLevel` in `config/attributification.json` on Fabric and `config/attributification-common.toml` on Forge and NeoForge.
+**Mistakes are reported in the log** with the file and the mapping: a typo in an attribute ID, an unknown field or mode, a division by zero. One summary line tells how many mappings are active. The log level (`NONE`, `ERRORS`, `WARNINGS` by default, `ALL`) is `debug.logLevel` in `config/attributification.json` on Fabric, `config/attributification-common.toml` on Forge and NeoForge up to 26.2, and `config/attributification-local.toml` on NeoForge 26.3.
 
 **Coming from 2.0?** Open `/attributification gui`: it finds the mappings of the old config file and converts them into a data pack when you ask.
 

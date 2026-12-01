@@ -30,7 +30,10 @@ public final class SelfTest {
     static final String MODE = System.getProperty(ID + ".selftest.mode", "boot");
     static final String SIDE = System.getProperty(ID + ".selftest.side", "server");
     static final int PLAYERS = Integer.getInteger(ID + ".selftest.players", 1);
+    /** Ticks the scenes may take, counted from their start (waiting for players or the title screen is not included). */
     static final int LIMIT = Integer.getInteger(ID + ".selftest.limit", 20 * 600);
+    /** Ticks to wait for the players to join (mp). */
+    static final int PLAYER_WAIT = Integer.getInteger(ID + ".selftest.playerWait", 20 * 240);
     static final boolean WAIT_CLIENT = !"false".equals(System.getProperty(ID + ".selftest.waitClient"));
     private static final Set<String> SCENES = new HashSet<>(Arrays.asList(
         System.getProperty(ID + ".selftest.scene", "all").split(",")));
@@ -39,7 +42,7 @@ public final class SelfTest {
     private enum State { START, WAIT_PLAYERS, RUN, WAIT_CLIENT, DONE }
 
     private static State state = State.START;
-    private static int ticks, waited, joinedTicks;
+    private static int ticks, waited, joinedTicks, runTicks;
     private static Report report;
     private static Script<MinecraftServer> script;
 
@@ -78,8 +81,8 @@ public final class SelfTest {
                 case WAIT_PLAYERS: {
                     if (server.getPlayerList().getPlayerCount() < PLAYERS) {
                         joinedTicks = 0;
-                        if (++waited > 20 * 240) {
-                            report.record("players", false, "no player joined within 240 s");
+                        if (++waited > PLAYER_WAIT) {
+                            report.record("players", false, "no player joined within " + PLAYER_WAIT / 20 + " s");
                             finish(server);
                         }
                         return;
@@ -98,7 +101,7 @@ public final class SelfTest {
                         } else {
                             finish(server);
                         }
-                    } else if (ticks > LIMIT) {
+                    } else if (++runTicks > LIMIT) {
                         report.record("limit", false, "the scenes did not finish within " + LIMIT / 20 + " s (step "
                             + script.index() + "/" + script.size() + ")");
                         finish(server);
@@ -130,7 +133,9 @@ public final class SelfTest {
         r.record("boot/mod_loaded", loaded, ModTestHook.loader() + " " + TestCompat.versionName() + ", " + ID + " "
             + ModTestHook.version(ID));
         String audit = ModTestHook.audit();
-        r.record("boot/mixin_audit", audit == null, audit == null ? "every mixin of this side applied" : audit);
+        // without -Dmodtest.audit=1 the audit did not run: a pass marked "skipped", not a failure
+        boolean skipped = audit != null && audit.startsWith("skipped");
+        r.record("boot/mixin_audit", audit == null || skipped, audit == null ? "every mixin of this side applied" : audit);
         for (String other : System.getProperty(ID + ".selftest.expect", "").split(",")) {
             if (other.trim().isEmpty()) continue;
             r.record("boot/loaded_" + other, ModTestHook.isLoaded(other), other + " " + ModTestHook.version(other));

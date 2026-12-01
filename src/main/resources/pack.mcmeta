@@ -2,6 +2,6 @@
   "pack": {
     "description": "Attributification",
     "forge:server_data_pack_format": ${pack_format},
-    "pack_format": ${pack_format}
+    "pack_format": ${pack_format}${pack_supported}
   }
 }

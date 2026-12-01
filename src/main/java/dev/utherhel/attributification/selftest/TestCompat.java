@@ -6,6 +6,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 //? if >=1.20.5 {
 import net.minecraft.core.Holder;
@@ -84,6 +85,25 @@ final class TestCompat {
 *///?} else {
 /*        return new AttributeModifier(java.util.UUID.nameUUIDFromBytes(name.getBytes()), name, amount,
             multiplyBase ? AttributeModifier.Operation.MULTIPLY_BASE : AttributeModifier.Operation.ADDITION);
+*///?}
+    }
+
+    /** {@code addOrUpdateTransientModifier} (1.20.5+); before 1.20.5 the same done by hand: remove, then add. */
+    static void addOrUpdateTransient(AttributeInstance instance, AttributeModifier modifier) {
+//? if >=1.20.5 {
+        instance.addOrUpdateTransientModifier(modifier);
+//?} else {
+/*        instance.removeModifier(modifier.getId());
+        instance.addTransientModifier(modifier);
+*///?}
+    }
+
+    /** SNBT for {@code /data merge entity}: an attribute list holding one attribute with this base value. */
+    static String attributesNbt(String id, double base) {
+//? if >=1.20.5 {
+        return "attributes:[{id:\"" + id + "\",base:" + base + "d}]";
+//?} else {
+/*        return "Attributes:[{Name:\"" + id + "\",Base:" + base + "d}]";
 *///?}
     }
 }

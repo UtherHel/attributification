@@ -7,6 +7,7 @@ logoFile = "assets/${id}/icon.png"
 modId = "${id}"
 version = "${version}"
 displayName = "${name}"
+displayURL = "https://modrinth.com/mod/attributification"
 authors = "UtherHel"
 description = '''
 Unifies similar attributes from different mods with configurable conversion coefficients to prevent duplication and improve compatibility.
