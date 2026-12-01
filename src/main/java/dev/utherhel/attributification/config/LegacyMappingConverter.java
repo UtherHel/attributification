@@ -24,25 +24,41 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Converts legacy Fzzy Config mappings ({@code config/attributification.json5})
- * to the datapack JSON format.
+ * Converts the mappings of the legacy Fzzy Config file of Attributification 2.0.x to the datapack JSON format.
+ * <p>
+ * 2.0.x registered its config as {@code attributification:attributification} with Fzzy Config 0.7.6, which by
+ * default writes TOML to {@code config/<namespace>/<path>.toml}: on every loader and Minecraft version that is
+ * {@code config/attributification/attributification.toml}. The other names of {@link #LEGACY_FILES} (a JSON5 file
+ * or a file in the root config folder) are looked for as well, and every one that is found is converted; a mapping
+ * that two files share is taken once.
  * <p>
  * The old format stored mappings under the {@code dynamicMappings} and {@code staticMappings}
- * arrays of the platform config file. Both are converted: a static (registry-level) mapping
- * becomes an ordinary bidirectional mapping, which changes how it works, so such entries get a
+ * arrays of the config file (in TOML, {@code [[dynamicMappings]]} tables). Both are converted: a static
+ * (registry-level) mapping becomes an ordinary bidirectional mapping, which changes how it works, so such entries get a
  * {@code _comment}. Entries without a source or a target, and elements that are not objects,
  * are skipped one by one with a warning.
  * <p>
- * The file is read with Gson's lenient parser, which understands the JSON5 that Fzzy Config
- * writes ({@code //} and block comments, unquoted keys, single-quoted strings).
+ * A {@code .toml} file is read with {@link LegacyTomlReader}; any other file with Gson's lenient parser, which
+ * understands the JSON5 that Fzzy Config writes ({@code //} and block comments, unquoted keys, single-quoted strings).
  * <p>
- * Once converted, the old config file is renamed to {@code attributification.json5.converted}
- * (or {@code .converted.N} if that name is taken) so the conversion only happens once.
+ * Once converted, each old config file is renamed with a {@code .converted} suffix (for example
+ * {@code attributification.toml.converted}, or {@code .converted.N} if that name is taken) so the conversion only
+ * happens once.
  */
 public final class LegacyMappingConverter {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final String LEGACY_FILE_NAME = "attributification.json5";
+    /**
+     * Where a legacy config may be, relative to the config directory, the Fzzy Config default first. A file of the
+     * current mod never has these names: Fabric uses {@code attributification.json}, Forge and NeoForge
+     * {@code attributification-common.toml}.
+     */
+    private static final List<String> LEGACY_FILES = List.of(
+        "attributification/attributification.toml",
+        "attributification/attributification.json5",
+        "attributification.toml",
+        "attributification.json5"
+    );
     private static final String CONVERTED_SUFFIX = ".converted";
     private static final String DYNAMIC = "dynamicMappings";
     private static final String STATIC = "staticMappings";
@@ -60,40 +76,35 @@ public final class LegacyMappingConverter {
      * Counts the legacy mappings that {@link #convertAndSave(Path, Path)} would convert.
      *
      * @param configDir the platform config directory (e.g. {@code FabricLoader.getInstance().getConfigDir()})
-     * @return the number of convertible dynamic and static mappings, or 0 if there is no legacy file
+     * @return the number of distinct convertible dynamic and static mappings over all legacy files, or 0 if there is none
      */
     public static int countLegacyMappings(Path configDir) {
-        Path legacyFile = configDir.resolve(LEGACY_FILE_NAME);
-        if (!Files.isRegularFile(legacyFile)) return 0;
-
-        JsonObject root = readLegacy(legacyFile);
-        return root != null ? convertAll(root, legacyFile, false).size() : 0;
+        return collect(configDir, false).mappings.size();
     }
 
     /**
-     * Converts the legacy mappings and writes them as a datapack mapping file at the given path.
+     * Converts the legacy mappings of every legacy file and writes them as a datapack mapping file at the given path.
      * <p>
      * If the output file already exists and is a mapping file, the converted mappings are merged
      * into it, skipping ones with the same sources and targets. If it exists but cannot be read,
      * it is left alone and a free name {@code <name>_2.json}, {@code <name>_3.json}, ... is used.
-     * The file is written through a temporary file and an atomic move. Afterwards the legacy file
-     * is renamed with a {@code .converted} suffix so the conversion is not repeated; a failed rename
-     * is logged and does not change the result.
+     * The file is written through a temporary file and an atomic move. Afterwards every legacy file that gave at
+     * least one mapping is renamed with a {@code .converted} suffix so the conversion is not repeated; a failed rename
+     * is logged and does not change the result. A file that could not be read, or gave no mapping, is left as is.
      *
      * @param configDir  the platform config directory
      * @param outputPath the full path to write the new JSON file (e.g. world datapack dir + filename)
-     * @return the number of legacy mappings now present in the output (newly added plus already there),
+     * @return the number of distinct legacy mappings now present in the output (newly added plus already there),
      *         or 0 if nothing was converted or the output could not be written
      */
     public static int convertAndSave(Path configDir, Path outputPath) {
-        Path legacyFile = configDir.resolve(LEGACY_FILE_NAME);
-        if (!Files.isRegularFile(legacyFile)) return 0;
+        List<Path> legacyFiles = findLegacyFiles(configDir);
+        if (legacyFiles.isEmpty()) return 0;
 
-        JsonObject root = readLegacy(legacyFile);
-        if (root == null) return 0;
-        List<JsonObject> converted = convertAll(root, legacyFile, true);
+        Collected collected = collect(configDir, true);
+        List<JsonObject> converted = collected.mappings;
         if (converted.isEmpty()) {
-            AttributificationLogger.warn("Nothing converted: no entry in " + legacyFile + " could be converted (see the warnings above)");
+            AttributificationLogger.warn("Nothing converted: no entry in " + legacyFiles + " could be converted (see the warnings above)");
             return 0;
         }
 
@@ -136,37 +147,87 @@ public final class LegacyMappingConverter {
             return 0;
         }
         AttributificationLogger.info(
-            "Converted " + converted.size() + " legacy mappings to " + target +
+            "Converted " + converted.size() + " legacy mappings from " + collected.files + " to " + target +
                 " (" + added + " new, " + (converted.size() - added) + " already there)"
         );
 
-        // Rename legacy file so conversion doesn't repeat
-        try {
-            Path renamed = freeConvertedName(legacyFile);
-            Files.move(legacyFile, renamed);
-        } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn(
-                "The legacy mappings were converted, but " + legacyFile + " could not be renamed (" + e + "): rename or delete it by hand, or it will be offered for conversion again"
-            );
+        // Rename the legacy files so the conversion doesn't repeat
+        for (Path legacyFile : collected.files) {
+            try {
+                Path renamed = freeConvertedName(legacyFile);
+                Files.move(legacyFile, renamed);
+            } catch (IOException | RuntimeException e) {
+                AttributificationLogger.warn(
+                    "The legacy mappings were converted, but " + legacyFile + " could not be renamed (" + e + "): rename or delete it by hand, or it will be offered for conversion again"
+                );
+            }
         }
         return converted.size();
     }
 
+    // ── Finding ─────────────────────────────────────────────────────────
+
+    /** The legacy config files that exist in {@code configDir}, in {@link #LEGACY_FILES} order. */
+    private static List<Path> findLegacyFiles(Path configDir) {
+        List<Path> found = new ArrayList<>();
+        if (configDir == null) return found;
+        for (String name : LEGACY_FILES) {
+            Path file = configDir.resolve(name);
+            if (Files.isRegularFile(file)) found.add(file);
+        }
+        return found;
+    }
+
+    /** The distinct converted mappings of all legacy files, and the files that gave at least one of them. */
+    private static final class Collected {
+        final List<JsonObject> mappings = new ArrayList<>();
+        final List<Path> files = new ArrayList<>();
+    }
+
+    private static Collected collect(Path configDir, boolean log) {
+        Collected collected = new Collected();
+        Set<String> seen = new HashSet<>();
+        for (Path legacyFile : findLegacyFiles(configDir)) {
+            JsonObject root = readLegacy(legacyFile);
+            if (root == null) continue;
+            List<JsonObject> converted = convertAll(root, legacyFile, log);
+            if (converted.isEmpty()) continue;
+            collected.files.add(legacyFile);
+            int duplicates = 0;
+            for (JsonObject entry : converted) {
+                if (seen.add(key(entry))) {
+                    collected.mappings.add(entry);
+                } else {
+                    duplicates++;
+                }
+            }
+            if (log && duplicates > 0) {
+                AttributificationLogger.info(duplicates + " mappings of " + legacyFile + " are already in another legacy file or twice in it: they are converted once");
+            }
+        }
+        return collected;
+    }
+
     // ── Reading ─────────────────────────────────────────────────────────
 
-    /** Parses the legacy JSON5 file; {@code null} (with a warning) if it is not a readable object. */
+    /** Parses a legacy TOML or JSON5 file; {@code null} (with a warning) if it is not a readable object. */
     private static JsonObject readLegacy(Path legacyFile) {
         try {
-            JsonElement parsed = parseLenient(Files.readString(legacyFile, StandardCharsets.UTF_8));
+            String content = Files.readString(legacyFile, StandardCharsets.UTF_8);
+            JsonElement parsed = isToml(legacyFile) ? LegacyTomlReader.parse(content) : parseLenient(dropTrailingCommas(content));
             if (parsed == null || !parsed.isJsonObject()) {
                 AttributificationLogger.warn("Skipping legacy config " + legacyFile + ": it is not a JSON object, so there is nothing to convert. Fix or remove the file");
                 return null;
             }
             return parsed.getAsJsonObject();
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Could not read legacy config " + legacyFile + " (" + e + "): nothing is converted. Fix or remove the file");
+            AttributificationLogger.warn("Could not read legacy config " + legacyFile + " (" + e + "): nothing is converted from it. Fix or remove the file");
             return null;
         }
+    }
+
+    private static boolean isToml(Path file) {
+        return file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".toml");
     }
 
     /** The {@code mappings} array of an existing mapping file, or {@code null} if it is not one. */
@@ -190,6 +251,59 @@ public final class LegacyMappingConverter {
         return JsonParser.parseReader(new JsonReader(new StringReader(content)));
     }
 
+    /**
+     * JSON5 allows a comma before a closing brace or bracket, Gson's lenient reader does not (before a bracket it
+     * reads a null element, before a brace it fails): such commas are dropped. Strings and comments are left as
+     * they are.
+     */
+    private static String dropTrailingCommas(String json) {
+        StringBuilder out = new StringBuilder(json.length());
+        int i = 0;
+        int n = json.length();
+        while (i < n) {
+            char c = json.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = i + 1;
+                while (end < n && json.charAt(end) != c) end += json.charAt(end) == '\\' ? 2 : 1;
+                end = Math.min(end + 1, n);
+                out.append(json, i, end);
+                i = end;
+            } else if (c == '/' && i + 1 < n && (json.charAt(i + 1) == '/' || json.charAt(i + 1) == '*')) {
+                int end = skipComment(json, i);
+                out.append(json, i, end);
+                i = end;
+            } else if (c == ',') {
+                int next = i + 1;
+                while (next < n) {
+                    char d = json.charAt(next);
+                    if (Character.isWhitespace(d)) {
+                        next++;
+                    } else if (d == '/' && next + 1 < n && (json.charAt(next + 1) == '/' || json.charAt(next + 1) == '*')) {
+                        next = skipComment(json, next);
+                    } else {
+                        break;
+                    }
+                }
+                if (next >= n || (json.charAt(next) != '}' && json.charAt(next) != ']')) out.append(c);
+                i++;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    /** The index just after the {@code //} or block comment that starts at {@code start}. */
+    private static int skipComment(String json, int start) {
+        if (json.charAt(start + 1) == '/') {
+            int end = json.indexOf('\n', start);
+            return end < 0 ? json.length() : end;
+        }
+        int end = json.indexOf("*/", start + 2);
+        return end < 0 ? json.length() : end + 2;
+    }
+
     // ── Converting ──────────────────────────────────────────────────────
 
     private static List<JsonObject> convertAll(JsonObject root, Path legacyFile, boolean log) {
@@ -211,7 +325,7 @@ public final class LegacyMappingConverter {
         int index = 0;
         for (JsonElement elem : arrayElement.getAsJsonArray()) {
             index++;
-            String where = name + " #" + index + " in " + legacyFile.getFileName();
+            String where = name + " #" + index + " in " + displayName(legacyFile);
             // a trailing comma reads as a null element in lenient mode
             if (elem == null || elem.isJsonNull()) continue;
             if (!elem.isJsonObject()) {
@@ -225,6 +339,14 @@ public final class LegacyMappingConverter {
                 if (log) AttributificationLogger.warn("Skipping " + where + ": it could not be converted (" + e + ")");
             }
         }
+    }
+
+    /** {@code attributification/attributification.toml}: the file with its folder, which tells the candidates apart. */
+    private static String displayName(Path file) {
+        Path parent = file.getParent();
+        return parent != null && parent.getFileName() != null
+            ? parent.getFileName() + "/" + file.getFileName()
+            : String.valueOf(file.getFileName());
     }
 
     /** Converts a single legacy entry; {@code null} if it has no source or no target. */
@@ -386,7 +508,7 @@ public final class LegacyMappingConverter {
         }
     }
 
-    /** {@code attributification.json5.converted}, or {@code .converted.2}, ... if that is taken. */
+    /** {@code <file>.converted} (e.g. {@code attributification.toml.converted}), or {@code .converted.2}, ... if that is taken. */
     private static Path freeConvertedName(Path legacyFile) {
         Path candidate = legacyFile.resolveSibling(legacyFile.getFileName() + CONVERTED_SUFFIX);
         for (int n = 2; Files.exists(candidate); n++) {

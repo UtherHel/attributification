@@ -191,6 +191,7 @@ final class Scenarios {
                     near("attack_knockback value after setBaseValue(14) on it", regression(srv).getAttributeValue(Attributes.ATTACK_KNOCKBACK), 14))
                 .run(srv -> Probe.cmd(srv, "kill @e[tag=" + ZOMBIE_R + "]"));
         }
+        LegacyTomlScene.server(s);
     }
 
     static void player(Script<MinecraftServer> s) {
