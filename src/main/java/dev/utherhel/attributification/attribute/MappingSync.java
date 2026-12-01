@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.gui.network.SyncMappingsPayload;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -14,57 +15,99 @@ import java.util.function.Consumer;
  * values (its own player's, for the HUD and the inventory) and draws item tooltips; without the
  * server's mappings it showed the unmapped numbers. The platform code sends {@link #payload()} to a
  * player who joins, sets {@link #broadcaster} to reach every player after a reload, hands what a
- * client receives to {@link #apply} and calls {@link #clear} when the client leaves the server.
+ * client receives to {@link #apply} and calls {@link #resetClient} (or {@link #clear}) when the
+ * client leaves the server.
  */
 public final class MappingSync {
 
     private static final Gson GSON = new Gson();
     private static final java.lang.reflect.Type LIST = new TypeToken<List<CompiledMapping>>() {}.getType();
 
+    /** How many rejected mappings are named in the log; the rest are only counted. */
+    private static final int MAX_REJECT_LINES = 5;
+
     /** Sends a payload to every player of the running server; set by the platform code. */
     public static volatile Consumer<SyncMappingsPayload> broadcaster = payload -> {};
 
-    /** Whether the mappings in use came from a remote server (and must go when leaving it). */
-    private static volatile boolean fromServer;
-
     private MappingSync() {}
 
+    /** The mappings in use, for a player who joins; token and mappings come from the same load. */
     public static SyncMappingsPayload payload() {
-        return new SyncMappingsPayload(MappingLoader.token(), GSON.toJson(MappingLoader.getMappings(), LIST));
+        MappingLoader.Snapshot current = MappingLoader.snapshot();
+        return new SyncMappingsPayload(current.token(), GSON.toJson(current.mappings(), LIST));
     }
 
-    /** Called by {@link MappingLoader} on the server after every load. */
-    static void broadcast() {
+    /** Called by {@link MappingLoader} on the server after a load that changed the mappings. */
+    static void broadcast(SyncMappingsPayload payload) {
         try {
-            broadcaster.accept(payload());
+            broadcaster.accept(payload);
         } catch (RuntimeException e) {
             AttributificationLogger.warn("Could not send the mappings to the players: " + e);
         }
     }
 
-    /** Client side: use the server's mappings. */
+    /**
+     * Client side: use the server's mappings. Each one is checked as strictly as a datapack file
+     * (valid IDs, finite numbers, equivalence not 0, a known mode and operation conversion); the
+     * ones that fail are left out with a warning.
+     */
     public static void apply(SyncMappingsPayload payload) {
-        if (payload.token().equals(MappingLoader.token())) {
+        if (payload == null) return;
+        String token = payload.token() == null ? "" : payload.token();
+        if (!token.isEmpty() && token.equals(MappingLoader.token())) {
             return; // the server runs in this game and its mappings are already in use
         }
-        List<CompiledMapping> mappings;
+        List<CompiledMapping> received;
         try {
-            mappings = GSON.fromJson(payload.jsonContent(), LIST);
-        } catch (RuntimeException e) {
+            received = GSON.fromJson(payload.jsonContent(), LIST);
+        } catch (RuntimeException | StackOverflowError e) {
             AttributificationLogger.warn("Could not read the mappings the server sent: " + e);
             return;
         }
-        fromServer = true;
-        MappingLoader.useSynced(mappings == null ? List.of() : mappings);
-        AttributificationLogger.info("Using the server's " + MappingLoader.getMappings().size() + " attribute mappings");
+
+        List<CompiledMapping> accepted = new ArrayList<>();
+        int rejected = 0;
+        if (received != null) {
+            for (CompiledMapping mapping : received) {
+                String reason = mapping == null ? "an empty entry" : mapping.problem();
+                if (reason == null) {
+                    accepted.add(mapping);
+                    continue;
+                }
+                if (rejected++ < MAX_REJECT_LINES) {
+                    AttributificationLogger.warn(
+                        "Ignoring a mapping the server sent" +
+                            (mapping == null ? "" : " ('" + mapping.primarySource() + "')") + ": " + reason
+                    );
+                }
+            }
+        }
+        if (rejected > MAX_REJECT_LINES) {
+            AttributificationLogger.warn(
+                "... and " + (rejected - MAX_REJECT_LINES) + " more invalid mapping(s) from the server ignored"
+            );
+        }
+
+        MappingLoader.useSynced(accepted);
+        AttributificationLogger.info(
+            "Using the server's " + accepted.size() + " attribute mappings" +
+                (rejected > 0 ? " (" + rejected + " invalid one(s) ignored)" : "")
+        );
     }
 
-    /** Client side: the connection to the server ended; its mappings no longer apply. */
+    /** Client side: the connection to the server ended; a remote server's mappings no longer apply. */
     public static void clear() {
-        if (!fromServer) {
-            return;
+        MappingLoader.reset(true);
+    }
+
+    /**
+     * Client side: the connection ended; drops whatever mappings are in use, whether a remote server
+     * sent them or this game's integrated (single player) server loaded them, so nothing of that
+     * world carries over to the next one. Safe to call when nothing is loaded.
+     */
+    public static void resetClient() {
+        if (MappingLoader.reset(false)) {
+            AttributificationLogger.info("Left the world: its attribute mappings were dropped");
         }
-        fromServer = false;
-        MappingLoader.useSynced(List.of());
     }
 }

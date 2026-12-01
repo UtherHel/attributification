@@ -5,17 +5,21 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.DatapackConfigLoader;
-import java.io.InputStreamReader;
-import java.io.Reader;
+import dev.utherhel.attributification.gui.network.SyncMappingsPayload;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
@@ -30,28 +34,39 @@ import net.minecraft.server.packs.resources.ResourceManager;
  * The mod ships its own built-in datapack at
  * {@code data/attributification/attributification/mappings/defaults.json},
  * which users can override or disable like any other datapack.
+ * <p>
+ * Threads: {@link #load} runs on the reload thread and on the server thread (the editor), and in
+ * single player the client thread reads (and, through {@link MappingSync}, replaces) the same
+ * state. Everything in use is one immutable {@link Snapshot} behind a volatile field, replaced as a
+ * whole; the writers are serialized by a lock.
  */
 public final class MappingLoader {
 
     private static final Gson GSON = new GsonBuilder().setLenient().create();
     private static final String DIRECTORY = "attributification/mappings";
 
-    // Currently loaded mappings (volatile for thread-safe read)
-    private static volatile List<CompiledMapping> loadedMappings = null;
+    /** Larger files are skipped instead of being read into memory; no real mapping file comes near this. */
+    static final int MAX_FILE_BYTES = 8 * 1024 * 1024;
 
-    /** Identifies the last load in this game, so a client can tell its own integrated server's mappings apart. */
-    private static volatile String token = "";
+    /**
+     * The mappings in use.
+     *
+     * @param mappings   the compiled mappings (immutable)
+     * @param token      identifies the load in this game that produced them, so a client can tell its own
+     *                   integrated server's mappings apart; empty for mappings that did not come from a load here
+     * @param fromServer whether they came from a remote server (and must go when leaving it)
+     */
+    record Snapshot(List<CompiledMapping> mappings, String token, boolean fromServer) {
+        static final Snapshot EMPTY = new Snapshot(List.of(), "", false);
+    }
+
+    private static volatile Snapshot snapshot = Snapshot.EMPTY;
+    private static final Object LOCK = new Object();
 
     /** The fields a mapping can have; anything else is most likely a typo and is reported. */
     private static final Set<String> FIELDS = Set.of(
         "source", "sources", "target", "targets", "exclude", "mode", "equivalence",
         "conversionEquivalence", "subtractValue", "operationConversion", "comment", "_comment"
-    );
-    private static final List<String> MODES = List.of(
-        "bidirectional", "unidirectional", "onlyVisualChange", "fullReplacement"
-    );
-    private static final List<String> OPERATIONS = List.of(
-        "DEFAULT", "ADDITION_TO_MULTIPLY_BASE", "ADDITION_TO_MULTIPLY_TOTAL"
     );
 
     private MappingLoader() {}
@@ -60,18 +75,37 @@ public final class MappingLoader {
      * Returns the currently loaded mappings, or an empty list if none loaded.
      */
     public static List<CompiledMapping> getMappings() {
-        List<CompiledMapping> m = loadedMappings;
-        return m != null ? m : List.of();
+        return snapshot.mappings();
+    }
+
+    static Snapshot snapshot() {
+        return snapshot;
     }
 
     static String token() {
-        return token;
+        return snapshot.token();
     }
 
-    /** Client side: replaces the mappings with the ones the server sent (see {@link MappingSync}). */
+    /** Client side: replaces the mappings with the ones the server sent (already validated, see {@link MappingSync}). */
     static void useSynced(List<CompiledMapping> mappings) {
-        loadedMappings = List.copyOf(mappings);
-        Attributifaction.reloadAttributeUnifier();
+        synchronized (LOCK) {
+            snapshot = new Snapshot(List.copyOf(mappings), "", true);
+            Attributifaction.reloadAttributeUnifier();
+        }
+    }
+
+    /**
+     * Client side: drops the mappings in use; with {@code onlyFromServer} only when they came from a
+     * remote server. Returns whether anything was dropped.
+     */
+    static boolean reset(boolean onlyFromServer) {
+        synchronized (LOCK) {
+            Snapshot current = snapshot;
+            if (onlyFromServer && !current.fromServer()) return false;
+            snapshot = Snapshot.EMPTY;
+            Attributifaction.reloadAttributeUnifier();
+            return !current.mappings().isEmpty() || current.fromServer() || !current.token().isEmpty();
+        }
     }
 
     /**
@@ -79,6 +113,16 @@ public final class MappingLoader {
      * Called on server start and /reload.
      */
     public static void load(ResourceManager resourceManager) {
+        SyncMappingsPayload payload;
+        synchronized (LOCK) {
+            payload = loadLocked(resourceManager);
+        }
+        // Sent outside the lock: a client thread applying a sync in single player must not wait for the network.
+        if (payload != null) MappingSync.broadcast(payload);
+    }
+
+    /** @return what to send to the players, or null when nothing changed */
+    private static SyncMappingsPayload loadLocked(ResourceManager resourceManager) {
         // Also load datapack config first
         DatapackConfigLoader.load(resourceManager);
 
@@ -97,63 +141,25 @@ public final class MappingLoader {
         fileIds.sort(ResourceLocation::compareTo);
 
         for (ResourceLocation fileId : fileIds) {
-            try (
-                Reader reader = new InputStreamReader(
-                    resources.get(fileId).open(),
-                    StandardCharsets.UTF_8
-                )
-            ) {
-                JsonElement parsed = GSON.fromJson(reader, JsonElement.class);
-                if (parsed == null || !parsed.isJsonObject()) {
-                    AttributificationLogger.warn(fileId + " is not a JSON object like {\"mappings\": [...]}: skipped");
-                    problems++;
-                    continue;
-                }
-                JsonObject root = parsed.getAsJsonObject();
-                if (!root.has("mappings") || !root.get("mappings").isJsonArray()) {
-                    AttributificationLogger.warn(fileId + " has no \"mappings\" list: skipped");
-                    problems++;
-                    continue;
-                }
-
-                int index = 0;
-                for (JsonElement elem : root.getAsJsonArray("mappings")) {
-                    index++;
-                    String where = fileId + ", mapping " + index;
-                    if (!elem.isJsonObject()) {
-                        AttributificationLogger.warn(where + " is not a JSON object: skipped");
-                        problems++;
-                        continue;
-                    }
-                    CompiledMapping mapping = parseMapping(elem.getAsJsonObject(), where);
-                    if (mapping != null) {
-                        result.add(mapping);
-                    } else {
-                        problems++;
-                    }
-                }
-            } catch (Exception e) {
-                AttributificationLogger.warn(
-                    "Could not read " +
-                        fileId +
-                        " (is it valid JSON?): " +
-                        e.getMessage()
-                );
-                problems++;
-            }
+            int[] fileProblems = {0};
+            List<CompiledMapping> fromFile = readFile(fileId, resources.get(fileId), fileProblems);
+            result.addAll(fromFile);
+            problems += fileProblems[0];
         }
 
+        List<CompiledMapping> compiled;
+        List<String> knownIds = List.of();
         if (result.isEmpty()) {
             AttributificationLogger.info(
                 "No datapack mappings found — attribute unification is inactive"
             );
-            loadedMappings = List.of();
+            compiled = List.of();
         } else {
             // Expand wildcards, drop cycles and collapse alias chains before the
             // runtime ever sees a mapping.
-            List<String> knownIds = registeredAttributeIds();
+            knownIds = registeredAttributeIds();
             int[] compileProblems = {0};
-            List<CompiledMapping> compiled = MappingCompiler.compile(
+            compiled = MappingCompiler.compile(
                 result,
                 knownIds,
                 message -> {
@@ -162,7 +168,6 @@ public final class MappingLoader {
                 },
                 AttributificationLogger::info
             );
-            loadedMappings = compiled;
             problems += compileProblems[0];
             AttributificationLogger.info(
                 "Loaded " +
@@ -174,16 +179,96 @@ public final class MappingLoader {
             summarize(result.size(), compiled, knownIds, problems);
         }
 
-        token = java.util.UUID.randomUUID().toString();
+        Snapshot current = snapshot;
+        if (!current.fromServer() && !current.token().isEmpty() && current.mappings().equals(compiled)) {
+            // Same result as the load in use: the runtime and the players already have it.
+            AttributificationLogger.info("The attribute mappings did not change");
+            return null;
+        }
+
+        snapshot = new Snapshot(List.copyOf(compiled), UUID.randomUUID().toString(), false);
 
         // Notify the system to rebuild caches
         Attributifaction.reloadAttributeUnifier();
-        MappingSync.broadcast();
+        return MappingSync.payload();
+    }
+
+    /** The mappings of one file; whatever is wrong with the file is logged and counted, never thrown. */
+    private static List<CompiledMapping> readFile(ResourceLocation fileId, Resource resource, int[] problems) {
+        List<CompiledMapping> out = new ArrayList<>();
+        try {
+            String text = readText(fileId, resource);
+            if (text == null) {
+                problems[0]++;
+                return out;
+            }
+            JsonElement parsed = GSON.fromJson(text, JsonElement.class);
+            if (parsed == null || !parsed.isJsonObject()) {
+                AttributificationLogger.warn(fileId + " is not a JSON object like {\"mappings\": [...]}: skipped");
+                problems[0]++;
+                return out;
+            }
+            JsonObject root = parsed.getAsJsonObject();
+            JsonElement list = root.get("mappings");
+            if (list == null || !list.isJsonArray()) {
+                AttributificationLogger.warn(fileId + " has no \"mappings\" list: skipped");
+                problems[0]++;
+                return out;
+            }
+
+            int index = 0;
+            for (JsonElement elem : list.getAsJsonArray()) {
+                index++;
+                String where = fileId + ", mapping " + index;
+                if (elem == null || !elem.isJsonObject()) {
+                    AttributificationLogger.warn(where + " is not a JSON object: skipped");
+                    problems[0]++;
+                    continue;
+                }
+                CompiledMapping mapping = parseMapping(elem.getAsJsonObject(), where);
+                if (mapping != null) {
+                    out.add(mapping);
+                } else {
+                    problems[0]++;
+                }
+            }
+        } catch (Exception | StackOverflowError e) {
+            // StackOverflowError: absurdly deep nesting; the parser recurses per level.
+            AttributificationLogger.warn(
+                "Could not read " + fileId + " (is it valid JSON?): " + describe(e)
+            );
+            problems[0]++;
+        }
+        return out;
+    }
+
+    /** The file as text, or null (logged) when it is too large to be a mapping file. */
+    private static String readText(ResourceLocation fileId, Resource resource) throws IOException {
+        byte[] bytes;
+        try (InputStream in = resource.open()) {
+            bytes = in.readNBytes(MAX_FILE_BYTES + 1);
+        }
+        if (bytes.length > MAX_FILE_BYTES) {
+            AttributificationLogger.warn(
+                fileId + " is larger than " + (MAX_FILE_BYTES / (1024 * 1024)) + " MB: skipped"
+            );
+            return null;
+        }
+        String text = new String(bytes, StandardCharsets.UTF_8);
+        // Editors on Windows like to start UTF-8 files with a byte order mark, which the parser rejects.
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
+    private static String describe(Throwable e) {
+        String message = e.getMessage();
+        if (message == null || message.isBlank()) return e.getClass().getSimpleName();
+        // A parser message carries the JSON path, which for a deeply nested file is enormous.
+        return message.length() > 200 ? message.substring(0, 197) + "..." : message;
     }
 
     /** One line: how many mappings work, wait for a mod, or have a problem. */
     private static void summarize(int entries, List<CompiledMapping> compiled, List<String> knownIds, int problems) {
-        Set<String> known = new java.util.HashSet<>(knownIds);
+        Set<String> known = new HashSet<>(knownIds);
         int active = 0;
         for (CompiledMapping mapping : compiled) {
             if (!known.contains(mapping.primarySource())) continue;
@@ -225,7 +310,8 @@ public final class MappingLoader {
     }
 
     /**
-     * Parses a single mapping JSON object into a CompiledMapping.
+     * Parses a single mapping JSON object into a CompiledMapping; null (with a warning saying why)
+     * when it cannot be used.
      */
     private static CompiledMapping parseMapping(
         JsonObject obj,
@@ -241,18 +327,10 @@ public final class MappingLoader {
             }
 
             // ── Sources ──────────────────────────────────────────────────
+            // "source" and "sources" each take a string or a list of strings.
             List<String> sources = new ArrayList<>();
-            // Support both "source" (string) and "sources" (array)
-            if (obj.has("sources") && obj.get("sources").isJsonArray()) {
-                for (JsonElement e : obj.getAsJsonArray("sources")) {
-                    String s = e.getAsString();
-                    if (!s.isEmpty()) sources.add(s);
-                }
-            }
-            String singleSource = getString(obj, "source", "");
-            if (!singleSource.isEmpty()) {
-                sources.add(singleSource);
-            }
+            readIds(obj, "sources", false, sources, fileId);
+            readIds(obj, "source", false, sources, fileId);
             if (sources.isEmpty()) {
                 AttributificationLogger.warn(
                     "Skipping mapping with empty sources in " + fileId
@@ -261,23 +339,10 @@ public final class MappingLoader {
             }
 
             // ── Targets ──────────────────────────────────────────────────
+            // "target" may also be one comma-separated string of fallback targets.
             List<String> targets = new ArrayList<>();
-            // Support both "target" (string, possibly comma-separated) and "targets" (array)
-            if (obj.has("targets") && obj.get("targets").isJsonArray()) {
-                for (JsonElement e : obj.getAsJsonArray("targets")) {
-                    String t = e.getAsString();
-                    if (!t.isEmpty()) targets.add(t);
-                }
-            }
-            String singleTarget = getString(obj, "target", "");
-            if (!singleTarget.isEmpty()) {
-                // Comma-separated fallback targets
-                String[] parts = singleTarget.split(",");
-                for (String part : parts) {
-                    String trimmed = part.trim();
-                    if (!trimmed.isEmpty()) targets.add(trimmed);
-                }
-            }
+            readIds(obj, "targets", false, targets, fileId);
+            readIds(obj, "target", true, targets, fileId);
             if (targets.isEmpty()) {
                 AttributificationLogger.warn(
                     "Skipping mapping with empty targets in " + fileId
@@ -287,49 +352,22 @@ public final class MappingLoader {
 
             // ── Exclusions ───────────────────────────────────────────────
             List<String> exclude = new ArrayList<>();
-            if (obj.has("exclude") && obj.get("exclude").isJsonArray()) {
-                for (JsonElement e : obj.getAsJsonArray("exclude")) {
-                    String x = e.getAsString();
-                    if (!x.isEmpty()) exclude.add(x);
-                }
-            }
+            readIds(obj, "exclude", false, exclude, fileId);
 
-            double equivalence = getDouble(obj, "equivalence", 1.0);
-            double conversionEquivalence = getDouble(
-                obj,
-                "conversionEquivalence",
-                0.0
-            );
-            double subtractValue = getDouble(obj, "subtractValue", 0.0);
             String where = fileId + " (" + sources.get(0) + ")";
-            if (!Double.isFinite(equivalence) || !Double.isFinite(conversionEquivalence) ||
-                !Double.isFinite(subtractValue)) {
-                AttributificationLogger.warn("Skipping mapping in " + where + ": equivalence, conversionEquivalence" +
-                    " and subtractValue must be numbers");
-                return null;
-            }
-            double divisor = conversionEquivalence != 0.0 ? conversionEquivalence : equivalence;
-            if (divisor == 0.0) {
-                AttributificationLogger.warn("Skipping mapping in " + where + ": item bonuses are divided by" +
-                    " conversionEquivalence (or equivalence when it is left out), which is 0 here");
-                return null;
-            }
-
-            String mode = canonical(getString(obj, "mode", "bidirectional"), MODES);
-            if (mode == null) {
-                AttributificationLogger.warn("Skipping mapping in " + where + ": unknown mode '" +
-                    getString(obj, "mode", "") + "'; use one of " + String.join(", ", MODES));
-                return null;
-            }
-            String operationConversion = canonical(
-                getString(obj, "operationConversion", "DEFAULT"), OPERATIONS);
-            if (operationConversion == null) {
-                AttributificationLogger.warn("Skipping mapping in " + where + ": unknown operationConversion '" +
-                    getString(obj, "operationConversion", "") + "'; use one of " + String.join(", ", OPERATIONS));
-                return null;
+            Double equivalence = readNumber(obj, "equivalence", 1.0, where);
+            Double conversionEquivalence = readNumber(obj, "conversionEquivalence", 0.0, where);
+            Double subtractValue = readNumber(obj, "subtractValue", 0.0, where);
+            String mode = readText(obj, "mode", "bidirectional", where);
+            String operationConversion = readText(obj, "operationConversion", "DEFAULT", where);
+            if (
+                equivalence == null || conversionEquivalence == null || subtractValue == null ||
+                mode == null || operationConversion == null
+            ) {
+                return null; // the reason is already logged
             }
 
-            return new CompiledMapping(
+            CompiledMapping mapping = new CompiledMapping(
                 sources,
                 targets,
                 exclude,
@@ -339,28 +377,94 @@ public final class MappingLoader {
                 subtractValue,
                 operationConversion
             );
+            // NaN / Infinity (the lenient parser accepts them), equivalence 0, unknown mode or operation.
+            String problem = mapping.valueError();
+            if (problem != null) {
+                AttributificationLogger.warn("Skipping mapping in " + where + ": " + problem);
+                return null;
+            }
+            return mapping;
         } catch (Exception e) {
             AttributificationLogger.warn(
-                "Failed to parse mapping in " + fileId + ": " + e.getMessage()
+                "Failed to parse mapping in " + fileId + ": " + describe(e)
             );
             return null;
         }
     }
 
     /**
-     * The canonical spelling of {@code value} among {@code allowed}, ignoring case, spaces, '-' and '_'
-     * ("full_replacement" and "FullReplacement" are "fullReplacement"); null when it is none of them.
+     * Adds the IDs under {@code key} (a string or a list of strings) to {@code out}. Nulls and
+     * non-strings are skipped with a warning; with {@code commaSeparated} a string may hold several
+     * IDs separated by commas.
      */
-    private static String canonical(String value, List<String> allowed) {
-        String key = squash(value);
-        for (String option : allowed) {
-            if (squash(option).equals(key)) return option;
+    private static void readIds(JsonObject obj, String key, boolean commaSeparated, List<String> out, String where) {
+        JsonElement value = obj.get(key);
+        if (value == null || value.isJsonNull()) return;
+        List<JsonElement> items = new ArrayList<>();
+        if (value.isJsonArray()) {
+            JsonArray array = value.getAsJsonArray();
+            for (JsonElement item : array) items.add(item);
+        } else {
+            items.add(value);
         }
+        for (JsonElement item : items) {
+            if (item == null || item.isJsonNull()) {
+                AttributificationLogger.warn("'" + key + "' in " + where + " contains null (ignored)");
+                continue;
+            }
+            if (!item.isJsonPrimitive() || !item.getAsJsonPrimitive().isString()) {
+                AttributificationLogger.warn(
+                    "'" + key + "' in " + where + " must hold attribute IDs as strings, found " + shorten(item) +
+                        " (ignored)"
+                );
+                continue;
+            }
+            String text = item.getAsString();
+            if (commaSeparated) {
+                for (String part : text.split(",")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty()) out.add(trimmed);
+                }
+            } else {
+                String trimmed = text.trim();
+                if (!trimmed.isEmpty()) out.add(trimmed);
+            }
+        }
+    }
+
+    /** The number under {@code key}, {@code def} when it is absent, or null (logged) when it is not a number. */
+    private static Double readNumber(JsonObject obj, String key, double def, String where) {
+        JsonElement e = obj.get(key);
+        if (e == null || e.isJsonNull()) return def;
+        if (e.isJsonPrimitive()) {
+            JsonPrimitive p = e.getAsJsonPrimitive();
+            if (p.isNumber()) return p.getAsDouble();
+            if (p.isString()) {
+                try {
+                    return Double.parseDouble(p.getAsString().trim());
+                } catch (NumberFormatException ignored) {
+                    // reported below
+                }
+            }
+        }
+        AttributificationLogger.warn("Skipping mapping in " + where + ": '" + key + "' must be a number, found " +
+            shorten(e));
         return null;
     }
 
-    private static String squash(String value) {
-        return value.replace("_", "").replace("-", "").replace(" ", "").toLowerCase(Locale.ROOT);
+    /** The string under {@code key}, {@code def} when it is absent, or null (logged) when it is not a string. */
+    private static String readText(JsonObject obj, String key, String def, String where) {
+        JsonElement e = obj.get(key);
+        if (e == null || e.isJsonNull()) return def;
+        if (e.isJsonPrimitive() && e.getAsJsonPrimitive().isString()) return e.getAsString();
+        AttributificationLogger.warn("Skipping mapping in " + where + ": '" + key + "' must be a string, found " +
+            shorten(e));
+        return null;
+    }
+
+    private static String shorten(JsonElement e) {
+        String text = String.valueOf(e);
+        return text.length() > 60 ? text.substring(0, 57) + "..." : text;
     }
 
     /** ", did you mean 'x'?" for a field name one or two letters away from a known one. */
@@ -392,15 +496,5 @@ public final class MappingLoader {
             cur = t;
         }
         return prev[b.length()];
-    }
-
-    private static String getString(JsonObject obj, String key, String def) {
-        JsonElement e = obj.get(key);
-        return e != null && !e.isJsonNull() ? e.getAsString() : def;
-    }
-
-    private static double getDouble(JsonObject obj, String key, double def) {
-        JsonElement e = obj.get(key);
-        return e != null && !e.isJsonNull() ? e.getAsDouble() : def;
     }
 }

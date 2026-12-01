@@ -1,9 +1,7 @@
 package dev.utherhel.attributification.attribute;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -11,6 +9,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -21,7 +20,8 @@ import java.util.regex.Pattern;
  * <p>
  * Four things happen here, in order:
  * <ol>
- *   <li><b>Validation</b> — malformed entries are dropped with a reason.</li>
+ *   <li><b>Validation</b> — malformed entries are dropped with a reason; one bad
+ *       mapping never stops the others from loading.</li>
  *   <li><b>Wildcard expansion</b> — {@code spell_power:*} becomes one mapping per
  *       registered attribute, with each {@code *} captured from the source and
  *       substituted into the target.</li>
@@ -30,13 +30,22 @@ import java.util.regex.Pattern;
  *   <li><b>Chain flattening</b> — A→B→C collapses to A→C, but only where that is
  *       provably equivalent (see {@link #isPureAlias}).</li>
  * </ol>
+ * At runtime a mapping converts into its first <em>registered</em> target (the others are
+ * fallbacks for mods that are not installed), so cycles and chains are judged by that effective
+ * target, not by every listed one.
  */
 public final class MappingCompiler {
 
     /** Guards against a pathological chain even after cycles are removed. */
     private static final int MAX_CHAIN_DEPTH = 16;
 
+    /** How many duplicate-source lines are written before the rest are only counted. */
+    private static final int MAX_DUPLICATE_LINES = 10;
+
     private MappingCompiler() {}
+
+    /** A concrete mapping and whether it came from a wildcard source (explicit ones take priority). */
+    private record Candidate(CompiledMapping mapping, boolean fromWildcard) {}
 
     /**
      * @param raw         mappings as parsed from datapack JSON
@@ -62,12 +71,24 @@ public final class MappingCompiler {
         Consumer<String> problems,
         Consumer<String> waiting
     ) {
-        Set<String> namespaces = namespaces(knownIds);
-        List<CompiledMapping> expanded = expandAll(raw, knownIds, namespaces, problems, waiting);
+        // Sorted, so that expansion and every log line come out in the same order on each load.
+        Set<String> sorted = new TreeSet<>();
+        if (knownIds != null) {
+            for (String id : knownIds) {
+                if (id != null) sorted.add(id);
+            }
+        }
+        List<String> orderedKnown = List.copyOf(sorted);
+        Set<String> known = new HashSet<>(orderedKnown);
+        Set<String> namespaces = namespaces(orderedKnown);
+
+        List<Candidate> expanded = expandAll(
+            raw == null ? List.of() : raw, orderedKnown, known, namespaces, problems, waiting
+        );
         Map<String, CompiledMapping> bySource = indexBySource(expanded, problems);
-        removeCycles(bySource, problems);
-        flattenChains(bySource, problems);
-        warnUnknownIds(bySource, knownIds, namespaces, problems, waiting);
+        removeCycles(bySource, known, problems);
+        flattenChains(bySource, known, problems);
+        warnUnknownIds(bySource, known, namespaces, problems, waiting);
         return List.copyOf(bySource.values());
     }
 
@@ -75,6 +96,7 @@ public final class MappingCompiler {
     public static Set<String> namespaces(Collection<String> knownIds) {
         Set<String> out = new HashSet<>();
         for (String id : knownIds) {
+            if (id == null) continue;
             int colon = id.indexOf(':');
             if (colon > 0) out.add(id.substring(0, colon));
         }
@@ -88,27 +110,48 @@ public final class MappingCompiler {
 
     // ── 1–2. Validation and wildcard expansion ────────────────────────────
 
-    private static List<CompiledMapping> expandAll(
+    private static List<Candidate> expandAll(
         List<CompiledMapping> raw,
-        Collection<String> knownIds,
+        List<String> orderedKnown,
+        Set<String> known,
         Set<String> namespaces,
         Consumer<String> log,
         Consumer<String> waiting
     ) {
-        List<CompiledMapping> out = new ArrayList<>();
-        Set<String> known = new HashSet<>(knownIds);
+        List<Candidate> out = new ArrayList<>();
         for (CompiledMapping mapping : raw) {
-            warnUnknownSources(mapping, known, namespaces, log);
-            for (String source : mapping.sources()) {
-                if (!isValidId(source, "source", log)) continue;
-                if (wildcardCount(source) == 0) {
-                    List<String> targets = concreteTargets(mapping, source, log);
-                    if (!targets.isEmpty()) {
-                        out.add(withSourceAndTargets(mapping, source, targets));
-                    }
+            if (mapping == null) {
+                log.accept("Skipping an empty (null) mapping");
+                continue;
+            }
+            // Isolated per mapping: whatever is wrong with one of them must not stop the reload.
+            try {
+                String reason = mapping.valueError();
+                if (reason != null) {
+                    log.accept("Skipping mapping " + describe(mapping) + ": " + reason);
                     continue;
                 }
-                out.addAll(expandWildcard(mapping, source, knownIds, namespaces, log, waiting));
+                if (mapping.sources().isEmpty() || mapping.targets().isEmpty()) {
+                    log.accept("Skipping mapping " + describe(mapping) + ": it needs a source and a target");
+                    continue;
+                }
+                warnUnknownSources(mapping, known, namespaces, log);
+                warnExcludeWithoutWildcard(mapping, log);
+                for (String source : mapping.sources()) {
+                    if (!isValidId(source, "source", log)) continue;
+                    if (wildcardCount(source) == 0) {
+                        List<String> targets = concreteTargets(mapping, source, log);
+                        if (!targets.isEmpty()) {
+                            out.add(new Candidate(withSourceAndTargets(mapping, source, targets), false));
+                        }
+                        continue;
+                    }
+                    for (CompiledMapping concrete : expandWildcard(mapping, source, orderedKnown, namespaces, log, waiting)) {
+                        out.add(new Candidate(concrete, true));
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.accept("Skipping mapping " + describe(mapping) + ": " + e);
             }
         }
         return out;
@@ -120,12 +163,13 @@ public final class MappingCompiler {
      * Every {@code *} in the source captures a run of characters, and the n-th
      * capture replaces the n-th {@code *} in each target — so
      * {@code spell_power:* → irons_spellbooks:*_spell_power} maps {@code fire}
-     * onto {@code fire_spell_power}.
+     * onto {@code fire_spell_power}. A target that cannot be filled in is skipped
+     * on its own; the other targets of the mapping still apply.
      */
     private static List<CompiledMapping> expandWildcard(
         CompiledMapping mapping,
         String source,
-        Collection<String> knownIds,
+        List<String> orderedKnown,
         Set<String> namespaces,
         Consumer<String> log,
         Consumer<String> waiting
@@ -134,23 +178,26 @@ public final class MappingCompiler {
 
         // A target without wildcards is a legitimate many-to-one merge; a target
         // with a different count cannot be filled in and is a config error.
+        List<String> usableTargets = new ArrayList<>();
         for (String target : mapping.targets()) {
             int targetWildcards = wildcardCount(target);
             if (targetWildcards != 0 && targetWildcards != sourceWildcards) {
                 log.accept(
-                    "Skipping mapping: source '" +
-                        source +
-                        "' has " +
-                        sourceWildcards +
-                        " wildcard(s) but target '" +
+                    "Skipping target '" +
                         target +
-                        "' has " +
+                        "' of source '" +
+                        source +
+                        "': the source has " +
+                        sourceWildcards +
+                        " wildcard(s) but the target has " +
                         targetWildcards +
                         " — they must match, or the target must have none"
                 );
-                return List.of();
+                continue;
             }
+            usableTargets.add(target);
         }
+        if (usableTargets.isEmpty()) return List.of();
 
         Pattern pattern = compileGlob(source);
         List<Pattern> excludes = new ArrayList<>();
@@ -160,7 +207,9 @@ public final class MappingCompiler {
 
         List<CompiledMapping> out = new ArrayList<>();
         int excluded = 0;
-        for (String id : knownIds) {
+        int invalidTargets = 0;
+        String invalidExample = null;
+        for (String id : orderedKnown) {
             Matcher matcher = pattern.matcher(id);
             if (!matcher.matches()) continue;
             if (matchesAny(excludes, id)) {
@@ -173,22 +222,32 @@ public final class MappingCompiler {
                 captures.add(matcher.group(g));
             }
 
-            List<String> targets = new ArrayList<>();
-            for (String target : mapping.targets()) {
+            Set<String> targets = new LinkedHashSet<>();
+            for (String target : usableTargets) {
                 String concrete = substitute(target, captures);
-                if (!isValidId(concrete, "target", log)) continue;
+                if (!CompiledMapping.isValidId(concrete)) {
+                    invalidTargets++;
+                    if (invalidExample == null) invalidExample = id + " → " + concrete;
+                    continue;
+                }
                 // A pattern that maps an attribute onto itself is a no-op, not
                 // an error — it just means this ID is outside the conversion.
                 if (!concrete.equals(id)) targets.add(concrete);
             }
             if (!targets.isEmpty()) {
-                out.add(withSourceAndTargets(mapping, id, targets));
+                out.add(withSourceAndTargets(mapping, id, new ArrayList<>(targets)));
             }
         }
 
+        if (invalidTargets > 0) {
+            log.accept(
+                "Wildcard source '" + source + "' produced " + invalidTargets +
+                    " invalid target ID(s), e.g. '" + invalidExample + "': those targets are skipped"
+            );
+        }
         if (out.isEmpty()) {
             String ns = namespaceOf(source);
-            boolean modAbsent = !knownIds.isEmpty() && !ns.contains("*") && !namespaces.contains(ns);
+            boolean modAbsent = !orderedKnown.isEmpty() && !ns.contains("*") && !namespaces.contains(ns);
             (modAbsent ? waiting : log).accept(
                 "Wildcard source '" +
                     source +
@@ -223,13 +282,25 @@ public final class MappingCompiler {
         }
     }
 
-    /** Drops targets that point back at the source; those convert nothing. */
+    /** {@code exclude} only filters what a wildcard source matches; next to concrete sources it does nothing. */
+    private static void warnExcludeWithoutWildcard(CompiledMapping mapping, Consumer<String> log) {
+        if (mapping.exclude().isEmpty()) return;
+        for (String source : mapping.sources()) {
+            if (wildcardCount(source) > 0) return;
+        }
+        log.accept(
+            "Mapping " + describe(mapping) + " has \"exclude\" but none of its sources uses a wildcard" +
+                " — exclude has no effect there"
+        );
+    }
+
+    /** Drops targets that point back at the source (those convert nothing) and repeated targets. */
     private static List<String> concreteTargets(
         CompiledMapping mapping,
         String source,
         Consumer<String> log
     ) {
-        List<String> targets = new ArrayList<>();
+        Set<String> targets = new LinkedHashSet<>();
         for (String target : mapping.targets()) {
             if (wildcardCount(target) > 0) {
                 log.accept(
@@ -252,7 +323,7 @@ public final class MappingCompiler {
             }
             targets.add(target);
         }
-        return targets;
+        return new ArrayList<>(targets);
     }
 
     // ── 3. Cycles ─────────────────────────────────────────────────────────
@@ -264,38 +335,44 @@ public final class MappingCompiler {
      * converts B back into A. Applying either direction would be arbitrary, and
      * applying both would feed each attribute into the other, so both mappings
      * are dropped and the two attributes are left to work independently.
+     * <p>
+     * Each mapping converts into exactly one attribute (its effective target), so the
+     * graph has at most one outgoing edge per node: a walk that meets a node of the
+     * current walk again has found a cycle (exactly a strongly connected component of
+     * more than one node), while a walk that meets a finished node has not — two
+     * chains joining at a shared target (A→B→D, A→C→D) are not a cycle.
      */
     private static void removeCycles(
         Map<String, CompiledMapping> bySource,
+        Set<String> known,
         Consumer<String> log
     ) {
-        Set<String> visited = new HashSet<>();
-        Set<String> inCycle = new HashSet<>();
-
-        for (String start : new ArrayList<>(bySource.keySet())) {
-            if (visited.contains(start)) continue;
-
-            // Iterative walk so a deep chain cannot overflow the stack.
-            Set<String> path = new LinkedHashSet<>();
-            Deque<String> pending = new ArrayDeque<>();
-            pending.push(start);
-
-            while (!pending.isEmpty()) {
-                String current = pending.pop();
-                if (!visited.add(current)) continue;
-                path.add(current);
-
-                CompiledMapping mapping = bySource.get(current);
-                if (mapping == null) continue;
-                for (String target : mapping.targets()) {
-                    if (path.contains(target)) {
-                        inCycle.addAll(cycleFrom(path, target));
-                        inCycle.add(current);
-                    } else if (bySource.containsKey(target)) {
-                        pending.push(target);
-                    }
-                }
+        Map<String, String> next = new HashMap<>();
+        for (Map.Entry<String, CompiledMapping> entry : bySource.entrySet()) {
+            String target = effectiveTarget(entry.getValue(), known);
+            if (target != null && !target.equals(entry.getKey()) && bySource.containsKey(target)) {
+                next.put(entry.getKey(), target);
             }
+        }
+
+        final int onWalk = 1;
+        final int done = 2;
+        Map<String, Integer> color = new HashMap<>(); // absent: not visited yet
+        Set<String> inCycle = new TreeSet<>();
+
+        for (String start : bySource.keySet()) {
+            if (color.containsKey(start)) continue;
+            List<String> walk = new ArrayList<>();
+            String node = start;
+            while (node != null && !color.containsKey(node)) {
+                color.put(node, onWalk);
+                walk.add(node);
+                node = next.get(node);
+            }
+            if (node != null && color.get(node) == onWalk) {
+                inCycle.addAll(walk.subList(walk.indexOf(node), walk.size()));
+            }
+            for (String visited : walk) color.put(visited, done);
         }
 
         if (inCycle.isEmpty()) return;
@@ -312,15 +389,17 @@ public final class MappingCompiler {
         );
     }
 
-    /** The tail of {@code path} starting at {@code entry} — the cycle itself. */
-    private static Set<String> cycleFrom(Set<String> path, String entry) {
-        Set<String> cycle = new LinkedHashSet<>();
-        boolean started = false;
-        for (String node : path) {
-            if (node.equals(entry)) started = true;
-            if (started) cycle.add(node);
+    /**
+     * The target the runtime converts into: the first registered one
+     * (see {@code AttributeUtils#getFirstAvailableAttribute}). Without a registry to look at,
+     * the first listed target; null when none of them is registered (the mapping does nothing).
+     */
+    private static String effectiveTarget(CompiledMapping mapping, Set<String> known) {
+        if (known.isEmpty()) return mapping.targets().isEmpty() ? null : mapping.targets().get(0);
+        for (String target : mapping.targets()) {
+            if (known.contains(target)) return target;
         }
-        return cycle;
+        return null;
     }
 
     // ── 4. Chain flattening ───────────────────────────────────────────────
@@ -333,56 +412,89 @@ public final class MappingCompiler {
      * operation conversion only fires on {@code ADD_VALUE}, so a second one
      * would never apply. Chains that carry real conversion are reported instead
      * of being silently mis-composed.
+     * <p>
+     * Only the effective target of A is followed, and it is replaced by B's whole
+     * (resolved) target list, fallbacks included, so A keeps converting into
+     * whatever B would convert into. Repeated targets are dropped.
      */
     private static void flattenChains(
         Map<String, CompiledMapping> bySource,
+        Set<String> known,
         Consumer<String> log
     ) {
+        Map<String, List<String>> resolved = new HashMap<>();
         Set<String> reported = new HashSet<>();
+        Map<String, List<String>> changes = new LinkedHashMap<>();
 
         for (Map.Entry<String, CompiledMapping> entry : bySource.entrySet()) {
-            CompiledMapping mapping = entry.getValue();
-            List<String> resolved = new ArrayList<>(mapping.targets().size());
-            boolean changed = false;
-
-            for (String target : mapping.targets()) {
-                String terminal = target;
-                int depth = 0;
-
-                while (depth++ < MAX_CHAIN_DEPTH) {
-                    CompiledMapping next = bySource.get(terminal);
-                    if (next == null || next.targets().isEmpty()) break;
-
-                    if (!isPureAlias(next)) {
-                        String key = entry.getKey() + "->" + terminal;
-                        if (reported.add(key)) {
-                            log.accept(
-                                "'" +
-                                    entry.getKey() +
-                                    "' converts into '" +
-                                    terminal +
-                                    "', which itself converts into '" +
-                                    next.primaryTarget() +
-                                    "' with its own coefficients — only the first" +
-                                    " step is applied; map it directly if you want both"
-                            );
-                        }
-                        break;
-                    }
-
-                    String hop = next.primaryTarget();
-                    if (hop.equals(terminal)) break;
-                    terminal = hop;
-                    changed = true;
-                }
-
-                if (!resolved.contains(terminal)) resolved.add(terminal);
-            }
-
-            if (changed) {
-                entry.setValue(withSourceAndTargets(mapping, entry.getKey(), resolved));
-            }
+            List<String> targets = resolve(
+                entry.getKey(), bySource, known, resolved, new HashSet<>(), reported, log, 0
+            );
+            if (!targets.equals(entry.getValue().targets())) changes.put(entry.getKey(), targets);
         }
+        for (Map.Entry<String, List<String>> change : changes.entrySet()) {
+            String source = change.getKey();
+            bySource.put(source, withSourceAndTargets(bySource.get(source), source, change.getValue()));
+        }
+    }
+
+    private static List<String> resolve(
+        String source,
+        Map<String, CompiledMapping> bySource,
+        Set<String> known,
+        Map<String, List<String>> resolved,
+        Set<String> inProgress,
+        Set<String> reported,
+        Consumer<String> log,
+        int depth
+    ) {
+        List<String> done = resolved.get(source);
+        if (done != null) return done;
+        CompiledMapping mapping = bySource.get(source);
+        inProgress.add(source);
+
+        String followed = effectiveTarget(mapping, known);
+        Set<String> out = new LinkedHashSet<>();
+        for (String target : mapping.targets()) {
+            CompiledMapping next = target.equals(followed) ? bySource.get(target) : null;
+            if (next == null || inProgress.contains(target) || effectiveTarget(next, known) == null) {
+                out.add(target);
+                continue;
+            }
+            if (!isPureAlias(next)) {
+                if (reported.add(source + "->" + target)) {
+                    log.accept(
+                        "'" +
+                            source +
+                            "' converts into '" +
+                            target +
+                            "', which itself converts into '" +
+                            effectiveTarget(next, known) +
+                            "' with its own coefficients — only the first" +
+                            " step is applied; map it directly if you want both"
+                    );
+                }
+                out.add(target);
+                continue;
+            }
+            if (depth >= MAX_CHAIN_DEPTH) {
+                if (reported.add(source + "->depth")) {
+                    log.accept(
+                        "The alias chain through '" + source + "' is longer than " + MAX_CHAIN_DEPTH +
+                            " steps; it is flattened only up to '" + target + "'"
+                    );
+                }
+                out.add(target);
+                continue;
+            }
+            out.addAll(resolve(target, bySource, known, resolved, inProgress, reported, log, depth + 1));
+        }
+        out.remove(source);
+
+        inProgress.remove(source);
+        List<String> list = out.isEmpty() ? mapping.targets() : List.copyOf(out);
+        resolved.put(source, list);
+        return list;
     }
 
     /**
@@ -415,17 +527,17 @@ public final class MappingCompiler {
      */
     private static void warnUnknownIds(
         Map<String, CompiledMapping> bySource,
-        Collection<String> knownIds,
+        Set<String> known,
         Set<String> namespaces,
         Consumer<String> log,
         Consumer<String> waiting
     ) {
-        if (knownIds.isEmpty()) return;
-        Set<String> known = new HashSet<>(knownIds);
+        if (known.isEmpty()) return;
         int waitingCount = 0;
         for (Map.Entry<String, CompiledMapping> entry : bySource.entrySet()) {
             String source = entry.getKey();
             CompiledMapping mapping = entry.getValue();
+            boolean sourceKnown = known.contains(source);
             // An unregistered target whose mod is installed is almost always a typo, when no other
             // (fallback) target is registered; one whose namespace is absent just waits for that mod.
             boolean anyTarget = false;
@@ -434,11 +546,14 @@ public final class MappingCompiler {
                 if (known.contains(target)) anyTarget = true;
                 else if (namespaces.contains(namespaceOf(target))) typos.add(target);
             }
-            if (!anyTarget && !typos.isEmpty() && known.contains(source)) {
+            if (!anyTarget && !typos.isEmpty() && sourceKnown) {
                 log.accept("No attribute " + String.join(", ", typos) + " is registered although its mod is" +
                     " installed (target of '" + source + "'): check the spelling");
             }
-            if (!anyTarget || !known.contains(source)) waitingCount++;
+            // Counted only when the cause is a mod that is not installed, not a typo reported above.
+            boolean sourceWaits = !sourceKnown && !namespaces.contains(namespaceOf(source));
+            boolean targetsWait = sourceKnown && !anyTarget && typos.isEmpty();
+            if (sourceWaits || targetsWait) waitingCount++;
         }
         if (waitingCount > 0) {
             waiting.accept(waitingCount + " mapping(s) wait for mods that are not installed" +
@@ -448,25 +563,58 @@ public final class MappingCompiler {
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
+    /**
+     * One mapping per source. A mapping written for that exact source beats one that a wildcard
+     * produced; between two of the same kind the later one (later datapack) wins. Identical
+     * duplicates are not reported, and past {@link #MAX_DUPLICATE_LINES} the rest are only counted.
+     */
     private static Map<String, CompiledMapping> indexBySource(
-        List<CompiledMapping> mappings,
+        List<Candidate> candidates,
         Consumer<String> log
     ) {
-        Map<String, CompiledMapping> bySource = new LinkedHashMap<>();
-        for (CompiledMapping mapping : mappings) {
-            String source = mapping.primarySource();
-            CompiledMapping previous = bySource.put(source, mapping);
-            if (previous != null) {
+        Map<String, Candidate> chosen = new LinkedHashMap<>();
+        int duplicates = 0;
+        for (Candidate candidate : candidates) {
+            String source = candidate.mapping().primarySource();
+            Candidate previous = chosen.get(source);
+            if (previous == null) {
+                chosen.put(source, candidate);
+                continue;
+            }
+            if (previous.mapping().equals(candidate.mapping())) {
+                chosen.put(source, new Candidate(
+                    candidate.mapping(), previous.fromWildcard() && candidate.fromWildcard()
+                ));
+                continue;
+            }
+            if (previous.fromWildcard() != candidate.fromWildcard()) {
+                // The explicit one is an intended override of what the wildcard would do.
+                if (previous.fromWildcard()) chosen.put(source, candidate);
+                continue;
+            }
+            chosen.put(source, candidate);
+            if (duplicates++ < MAX_DUPLICATE_LINES) {
                 log.accept(
                     "Duplicate mapping for '" +
                         source +
                         "': '" +
-                        previous.primaryTarget() +
+                        previous.mapping().primaryTarget() +
                         "' replaced by '" +
-                        mapping.primaryTarget() +
+                        candidate.mapping().primaryTarget() +
                         "' (later datapack wins)"
                 );
             }
+        }
+        if (duplicates > MAX_DUPLICATE_LINES) {
+            log.accept(
+                "... and " + (duplicates - MAX_DUPLICATE_LINES) +
+                    " more duplicate mapping(s) (later datapack wins)"
+            );
+        }
+
+        Map<String, CompiledMapping> bySource = new LinkedHashMap<>();
+        for (Map.Entry<String, Candidate> entry : chosen.entrySet()) {
+            bySource.put(entry.getKey(), entry.getValue().mapping());
         }
         return bySource;
     }
@@ -488,14 +636,18 @@ public final class MappingCompiler {
         );
     }
 
+    private static String describe(CompiledMapping mapping) {
+        return "'" + mapping.primarySource() + "' → '" + mapping.primaryTarget() + "'";
+    }
+
     private static boolean isValidId(
         String id,
         String role,
         Consumer<String> log
     ) {
-        if (id != null && id.indexOf(':') > 0) return true;
+        if (CompiledMapping.isValidId(id)) return true;
         log.accept(
-            "Skipping " + role + " '" + id + "': missing a 'namespace:path' form"
+            "Skipping " + role + " '" + id + "': not a valid 'namespace:path' attribute ID"
         );
         return false;
     }
@@ -531,7 +683,15 @@ public final class MappingCompiler {
         return false;
     }
 
-    /** Compiles a glob into a regex where each {@code *} is a capturing group. */
+    /**
+     * Compiles a glob into an anchored regex where each {@code *} is a capturing group of at least
+     * one character.
+     * <p>
+     * The groups are reluctant ({@code (.+?)}): when a source has several wildcards and the split is
+     * ambiguous, each earlier {@code *} takes as little as it can and the last one takes the rest —
+     * {@code a:*_*} on {@code a:x_y_z} captures {@code x} and {@code y_z}. With a single wildcard
+     * the anchors make the capture the same either way.
+     */
     static Pattern compileGlob(String glob) {
         StringBuilder sb = new StringBuilder("^");
         StringBuilder literal = new StringBuilder();
@@ -542,7 +702,7 @@ public final class MappingCompiler {
                     sb.append(Pattern.quote(literal.toString()));
                     literal.setLength(0);
                 }
-                sb.append("(.+)");
+                sb.append("(.+?)");
             } else {
                 literal.append(c);
             }
