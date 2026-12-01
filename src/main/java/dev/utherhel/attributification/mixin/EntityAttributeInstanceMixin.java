@@ -3,14 +3,18 @@ package dev.utherhel.attributification.mixin;
 //? if >=1.20.5 {
 import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeInstanceAccess;
 import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.Map;
 import java.util.UUID;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -23,11 +27,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * reports values in source units, and forwards removals to the partner instances. See {@link ModifierRedirect}.
  */
 @Mixin(AttributeInstance.class)
-public abstract class EntityAttributeInstanceMixin {
+public abstract class EntityAttributeInstanceMixin implements AttributeInstanceAccess {
 
     /** Above zero inside calculateValue, whose own getBaseValue() call must stay in target units. */
     @Unique
     private int attributification$calculating;
+
+    @Shadow
+    @Final
+    private Map<?, AttributeModifier> permanentModifiers;
+
+    @Override
+    public boolean attributification$isPermanent(AttributeModifier modifier) {
+        return permanentModifiers.containsKey(modifier.id());
+    }
 
     /**
      * Convert modifier when added: every public add method, so the stored and the permanent (saved) copy
@@ -281,13 +294,17 @@ public abstract class EntityAttributeInstanceMixin {
 //?} else {
 /*import dev.utherhel.attributification.AttributificationLogger;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
+import dev.utherhel.attributification.util.AttributeInstanceAccess;
 import dev.utherhel.attributification.util.AttributeRedirects;
 import dev.utherhel.attributification.util.AttributeUtils;
 import dev.utherhel.attributification.util.ModifierRedirect;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -300,11 +317,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * reports values in source units, and forwards removals to the partner instances. See {@link ModifierRedirect}.
  ^/
 @Mixin(AttributeInstance.class)
-public abstract class EntityAttributeInstanceMixin {
+public abstract class EntityAttributeInstanceMixin implements AttributeInstanceAccess {
 
     /^* Above zero inside calculateValue, whose own getBaseValue() call must stay in target units. ^/
     @Unique
     private int attributification$calculating;
+
+    @Shadow
+    @Final
+    private Set<AttributeModifier> permanentModifiers;
+
+    @Override
+    public boolean attributification$isPermanent(AttributeModifier modifier) {
+        return permanentModifiers.contains(modifier);
+    }
 
     /^*
      * Convert modifier when added (temporary or persistent), so the stored and the permanent (saved) copy

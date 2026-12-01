@@ -107,9 +107,9 @@ final class TestCompat {
 *///?}
     }
 
-    /** SNBT for {@code /data merge entity}: an attribute list holding one attribute with this base value. */
+    /** SNBT for {@code /data merge entity}: an attribute list holding one attribute with this base value (1.21 renamed the keys). */
     static String attributesNbt(String id, double base) {
-//? if >=1.20.5 {
+//? if >=1.21 {
         return "attributes:[{id:\"" + id + "\",base:" + base + "d}]";
 //?} else {
 /*        return "Attributes:[{Name:\"" + id + "\",Base:" + base + "d}]";

@@ -8,6 +8,7 @@
 <li><strong>Mappings are data-pack files,</strong> so you can ship them with a modpack, change them per world and apply them with <code>/reload</code>.</li>
 <li><strong>Bonuses move at the right scale.</strong> Spell Power's +6 Fire becomes +30% Fire Spell Power; a flat bonus can turn into a percentage.</li>
 <li><strong>Tooltips and formulas of the other mod keep working.</strong></li>
+<li><strong>Works on mobs too:</strong> an entity that has the source attribute but not the target gets the target (in every mode but <code>onlyVisualChange</code>), so its bonuses still convert; the target is saved with the entity.</li>
 <li><strong>Fallbacks:</strong> list several targets, and the first one that is installed is used.</li>
 <li><strong>Wildcards:</strong> <code>spell_power:*</code> maps every attribute of a mod, <code>exclude</code> leaves some out.</li>
 <li><strong>No double bonuses:</strong> in <code>fullReplacement</code> mode the source attribute stays at its base value, so only the target's mod uses the bonus.</li>
@@ -59,7 +60,7 @@
 <tr>
 <td><code>mode</code></td>
 <td><code>bidirectional</code></td>
-<td><code>bidirectional</code>: bonuses go to the target, the source reads as the target × <code>equivalence</code>; <code>unidirectional</code>: bonuses go to the target, the source reads as the target, unscaled; <code>onlyVisualChange</code>: only the name in tooltips changes, bonuses stay on the source; <code>fullReplacement</code>: bonuses go to the target, the source keeps its base value (on an entity without the target attribute, the source works as usual)</td>
+<td><code>bidirectional</code>: bonuses go to the target, the source reads as the target × <code>equivalence</code>; <code>unidirectional</code>: bonuses go to the target, the source reads as the target, unscaled; <code>onlyVisualChange</code>: only the name in tooltips changes, bonuses stay on the source; <code>fullReplacement</code>: bonuses go to the target, the source keeps its base value</td>
 </tr>
 <tr>
 <td><code>equivalence</code></td>

@@ -5,10 +5,13 @@ import dev.utherhel.attributification.Attributifaction;
 import dev.utherhel.attributification.config.AttributeMappingEntry;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.concurrent.ConcurrentHashMap;
 //? if >=1.20.5 {
 import net.minecraft.core.Holder;
 //?}
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 
 /**
@@ -30,6 +33,9 @@ public final class AttributeRedirects {
 
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
+    /** Sources by the target their mapping creates on entities that have only the source (see {@link #creatingSources}). */
+    private static volatile CreatorIndex creators;
+
     private AttributeRedirects() {
     }
 
@@ -40,15 +46,17 @@ public final class AttributeRedirects {
         private final Object target;
         private final boolean redirects;
         private final boolean forwards;
+        private final boolean creates;
         private final String sourceId;
 
         private Decision(long version, AttributeMappingEntry mapping, Object target, boolean redirects, boolean forwards,
-                         String sourceId) {
+                         boolean creates, String sourceId) {
             this.version = version;
             this.mapping = mapping;
             this.target = target;
             this.redirects = redirects;
             this.forwards = forwards;
+            this.creates = creates;
             this.sourceId = sourceId;
         }
 
@@ -76,8 +84,22 @@ public final class AttributeRedirects {
             return forwards;
         }
 
+        /**
+         * A mapping to another registered attribute that changes values (bidirectional, unidirectional or
+         * fullReplacement, not onlyVisualChange): an entity that has the source but not the target gets a
+         * target instance (see {@link #createdTargetBase}).
+         */
+        public boolean creates() {
+            return creates;
+        }
+
         public String sourceId() {
             return sourceId;
+        }
+
+        /** The unifier version this decision was made for. */
+        public long version() {
+            return version;
         }
     }
 
@@ -118,15 +140,77 @@ public final class AttributeRedirects {
 
     private static Decision compute(Object attribute, long version) {
         AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-        if (unifier == null) return new Decision(version, null, null, false, false, null);
+        if (unifier == null) return new Decision(version, null, null, false, false, false, null);
         String sourceId = idOf(attribute);
         AttributeMappingEntry mapping = sourceId != null ? unifier.getMapping(sourceId) : null;
-        if (mapping == null) return new Decision(version, null, null, false, false, sourceId);
+        if (mapping == null) return new Decision(version, null, null, false, false, false, sourceId);
         Object target = mapping.isOnlyVisualChange() ? null : AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
         boolean redirects = target != null && target != attribute
             && !mapping.isFullReplacement() && !mapping.isUnidirectional();
         boolean forwards = target != null && target != attribute && mapping.isFullReplacement();
-        return new Decision(version, mapping, target, redirects, forwards, sourceId);
+        boolean creates = target != null && target != attribute;
+        return new Decision(version, mapping, target, redirects, forwards, creates, sourceId);
+    }
+
+    /** The registered attributes whose mapping creates {@code attribute} as their target, for the current unifier. */
+    private static final class CreatorIndex {
+        private final long version;
+        private final int registered;
+        private final HashMap<Object, Object[]> sources;
+
+        private CreatorIndex(long version, int registered, HashMap<Object, Object[]> sources) {
+            this.version = version;
+            this.registered = registered;
+            this.sources = sources;
+        }
+    }
+
+    /**
+     * The sources whose mapping {@link Decision#creates() creates} this attribute as their target (none when
+     * it is no such target), ordered by attribute id: a target several sources map to takes its base from the
+     * first of them the entity has. Rebuilt when the unifier changes or attributes are registered.
+     */
+    public static Object[] creatingSources(Object attribute) {
+        long version = Attributifaction.getAttributeUnifierVersion(); // read before the unifier it is built from
+        int registered = BuiltInRegistries.ATTRIBUTE.size();
+        CreatorIndex index = creators;
+        if (index == null || index.version != version || index.registered != registered) {
+            index = buildCreators(version, registered);
+            creators = index;
+        }
+        Object[] sources = index.sources.get(attribute);
+        return sources != null ? sources : NONE;
+    }
+
+    private static CreatorIndex buildCreators(long version, int registered) {
+        HashMap<Object, ArrayList<Object>> byTarget = new HashMap<>();
+        if (Attributifaction.getAttributeUnifier() != null) {
+            for (Object key : BuiltInRegistries.ATTRIBUTE.keySet()) {
+                Object attribute = AttributeUtils.getAttributeByName(key.toString());
+                if (attribute == null) continue;
+                Decision d = decision(attribute);
+                if (d.creates) byTarget.computeIfAbsent(d.target, t -> new ArrayList<>(2)).add(attribute);
+            }
+        }
+        HashMap<Object, Object[]> sources = new HashMap<>();
+        byTarget.forEach((target, list) -> {
+            // A fixed order, so the source a created target takes its base from does not depend on lookups
+            list.sort(Comparator.comparing(a -> String.valueOf(idOf(a))));
+            sources.put(target, list.toArray());
+        });
+        return new CreatorIndex(version, registered, sources);
+    }
+
+    /**
+     * Base value of a target created on an entity that has only the source, from the source's base, so that
+     * reading the source (value and base, without modifiers) stays the same: bidirectional reads the target
+     * back as (target - subtract) x equivalence, so the base is {@link #toTarget}; unidirectional reads the
+     * target as it is, so the base is the source's; fullReplacement keeps the source working at its own base
+     * (frozen), so the target keeps its own default base ({@code targetDefault}): otherwise the base would count twice.
+     */
+    public static double createdTargetBase(AttributeMappingEntry mapping, double sourceBase, double targetDefault) {
+        if (mapping.isFullReplacement()) return targetDefault;
+        return mapping.isUnidirectional() ? sourceBase : toTarget(mapping, sourceBase);
     }
 
     @SuppressWarnings("unchecked")

@@ -22,4 +22,17 @@ public interface AttributeMapAccess {
     void attributification$suspend(String method);
 
     void attributification$resume();
+
+    /**
+     * Called before the map loads saved attributes (not copies): from then on it notes which attributes the
+     * load looks up, so {@link #attributification$afterLoad()} knows which saved records it read.
+     */
+    void attributification$beforeLoad();
+
+    /**
+     * Called after a successful load: the saved record of a source whose target this map created (the target is
+     * not in its supplier) went to the source's own instance; it moves to the target, converted (base by the
+     * mapping's mode when the target had no record of its own, modifiers with their permanence).
+     */
+    void attributification$afterLoad();
 }
