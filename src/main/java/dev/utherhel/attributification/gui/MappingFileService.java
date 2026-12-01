@@ -34,7 +34,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 
 /**
  * Server side of the mapping editor, shared by every loader: lists, reads, saves, deletes and
- * converts the mapping files of the world datapack {@code <world>/datapacks/attributification_gui/}.
+ * converts the mapping files of the world data pack {@code <world>/datapacks/attributification_gui/}.
  * <p>
  * The loader payload handlers check {@link dev.utherhel.attributification.gui.network.AdminGate}, call
  * one method here on the server thread and send the {@link Result} back to the player.
@@ -50,7 +50,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
  */
 public final class MappingFileService {
 
-    public enum Status { OK, INVALID_NAME, TOO_LARGE, INVALID_JSON, NOT_FOUND, IO_ERROR, RATE_LIMITED }
+    public enum Status { OK, INVALID_NAME, TOO_LARGE, PACK_FULL, INVALID_JSON, NOT_FOUND, IO_ERROR, RATE_LIMITED }
 
     /**
      * @param messageKey translation key for the client, one of the {@code gui.attributification.mappings.result.*}
@@ -73,6 +73,7 @@ public final class MappingFileService {
     public static final String KEY_CONVERTED = KEY_PREFIX + "converted";
     public static final String KEY_INVALID_NAME = KEY_PREFIX + "invalid_name";
     public static final String KEY_TOO_LARGE = KEY_PREFIX + "too_large";
+    public static final String KEY_PACK_FULL = KEY_PREFIX + "pack_full";
     public static final String KEY_INVALID_JSON = KEY_PREFIX + "invalid_json";
     public static final String KEY_NOT_FOUND = KEY_PREFIX + "not_found";
     public static final String KEY_IO_ERROR = KEY_PREFIX + "io_error";
@@ -93,7 +94,7 @@ public final class MappingFileService {
     private static final int MAX_JSON_DEPTH = 16;
     private static final int MAX_JSON_VALUES = 100000;
 
-    /** Folder of the world datapack inside {@code <world>/datapacks/}; its pack id is {@code file/<folder>}. */
+    /** Folder of the world data pack inside {@code <world>/datapacks/}; its pack id is {@code file/<folder>}. */
     public static final String PACK_FOLDER = "attributification_gui";
     private static final String PACK_ID = "file/" + PACK_FOLDER;
     /** What the editor shows for a file that does not exist yet. */
@@ -234,7 +235,7 @@ public final class MappingFileService {
         boolean newNamespace = isNewNamespace(server, id);
         try {
             if (!fitsIntoPack(server, file, bytes.length)) {
-                return fail(Status.TOO_LARGE, id);
+                return fail(Status.PACK_FULL, id);
             }
             ensureWorldDatapackMeta(server);
             if (!insideWorldPack(server, file.getParent())) {
@@ -246,10 +247,10 @@ public final class MappingFileService {
             }
             Files.write(file, bytes);
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.error("Could not save mapping file " + id + " to the world datapack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
+            AttributificationLogger.error("Could not save mapping file " + id + " to the world data pack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
-        AttributificationLogger.info("Saved mapping file " + id + " to the world datapack");
+        AttributificationLogger.info("Saved mapping file " + id + " to the world data pack");
         return applyChanges(server, newNamespace) ? ok(id, KEY_SAVED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
@@ -269,10 +270,10 @@ public final class MappingFileService {
             }
             Files.delete(file); // a symbolic link itself goes, never its target
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.error("Could not delete mapping file " + id + " from the world datapack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
+            AttributificationLogger.error("Could not delete mapping file " + id + " from the world data pack (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
-        AttributificationLogger.info("Deleted mapping file " + id + " from the world datapack");
+        AttributificationLogger.info("Deleted mapping file " + id + " from the world data pack");
         return applyChanges(server, false) ? ok(id, KEY_DELETED) : ok(id, KEY_RELOAD_REQUIRED);
     }
 
@@ -294,7 +295,7 @@ public final class MappingFileService {
                 return fail(Status.IO_ERROR, id);
             }
             if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS) && listWorldFileIds(server).size() >= MAX_PACK_FILES) {
-                return fail(Status.TOO_LARGE, id);
+                return fail(Status.PACK_FULL, id);
             }
             ensureWorldDatapackMeta(server);
             if (!insideWorldPack(server, file.getParent())) {
@@ -306,7 +307,7 @@ public final class MappingFileService {
             }
             count = LegacyMappingConverter.convertAndSave(configDir, file);
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Could not prepare the world datapack for the converted legacy mappings (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
+            AttributificationLogger.warn("Could not prepare the world data pack for the converted legacy mappings (" + AttributificationLogger.reason(e) + "): check that the world folder is writable");
             return fail(Status.IO_ERROR, id);
         }
         if (count <= 0) {
@@ -358,6 +359,7 @@ public final class MappingFileService {
             case OK -> "";
             case INVALID_NAME -> KEY_INVALID_NAME;
             case TOO_LARGE -> KEY_TOO_LARGE;
+            case PACK_FULL -> KEY_PACK_FULL;
             case INVALID_JSON -> KEY_INVALID_JSON;
             case NOT_FOUND -> KEY_NOT_FOUND;
             case IO_ERROR -> KEY_IO_ERROR;
@@ -393,19 +395,19 @@ public final class MappingFileService {
             packs.reload();
             if (!packs.getAvailableIds().contains(PACK_ID)) {
                 PACK_RELOAD_RUNNING.set(false);
-                AttributificationLogger.warn("The world datapack " + PACK_ID + " was not found after the change, so it is not applied yet: run /reload");
+                AttributificationLogger.warn("The world data pack " + PACK_ID + " was not found after the change, so it is not applied yet: run /reload");
                 return false;
             }
             Collection<String> selected = new ArrayList<>(packs.getSelectedIds());
             if (!selected.contains(PACK_ID)) selected.add(PACK_ID);
             AttributificationLogger.info(enabled
-                ? "The world datapack " + PACK_ID + " has a new namespace: reloading datapacks"
-                : "Enabling the world datapack " + PACK_ID + " and reloading datapacks");
+                ? "The world data pack " + PACK_ID + " has a new namespace: reloading data packs"
+                : "Enabling the world data pack " + PACK_ID + " and reloading data packs");
             lastReloadMs = System.currentTimeMillis();
             server.reloadResources(selected).whenComplete((done, error) -> {
                 PACK_RELOAD_RUNNING.set(false);
                 if (error != null) {
-                    AttributificationLogger.warn("Reloading the datapacks failed (" + AttributificationLogger.reason(error) + "): the change is not applied yet, run /reload");
+                    AttributificationLogger.warn("Reloading the data packs failed (" + AttributificationLogger.reason(error) + "): the change is not applied yet, run /reload");
                 }
                 if (packReloadAfterPackReload) {
                     // One more full reload (it also reloads the mappings); only a save made during it
@@ -421,7 +423,7 @@ public final class MappingFileService {
             return true;
         } catch (RuntimeException e) {
             PACK_RELOAD_RUNNING.set(false);
-            AttributificationLogger.warn("Could not enable the world datapack " + PACK_ID + " (" + AttributificationLogger.reason(e) + "): run /datapack enable \"" + PACK_ID + "\"");
+            AttributificationLogger.warn("Could not enable the world data pack " + PACK_ID + " (" + AttributificationLogger.reason(e) + "): run /datapack enable \"" + PACK_ID + "\"");
             return false;
         }
     }
@@ -519,7 +521,7 @@ public final class MappingFileService {
                 }
             }
         } catch (IOException | RuntimeException e) {
-            AttributificationLogger.warn("Could not list the mapping files of the world datapack: " + AttributificationLogger.reason(e));
+            AttributificationLogger.warn("Could not list the mapping files of the world data pack: " + AttributificationLogger.reason(e));
         }
         return ids;
     }
@@ -549,7 +551,7 @@ public final class MappingFileService {
         }
         if (existing == null || !existing.toRealPath().startsWith(realRoot)) {
             AttributificationLogger.warn("Refusing to change " + MappingFileNames.forLog(String.valueOf(root.relativize(path)))
-                + ": the path leads outside the world datapack (through a link)");
+                + ": the path leads outside the world data pack (through a link)");
             return false;
         }
         return true;

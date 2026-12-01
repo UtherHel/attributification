@@ -10,7 +10,7 @@ displayName = "${name}"
 displayURL = "https://modrinth.com/mod/attributification"
 authors = "UtherHel"
 description = '''
-Maps an attribute of one mod onto the matching attribute of another, so gear bonuses from both count toward one value. Mappings are data-pack files; operators can edit them in game with /attributification gui.
+Maps an attribute of one mod onto the matching attribute of another, so gear bonuses from both count toward one value. Mappings are data-pack files; operators can edit them in-game with /attributification gui.
 '''
 
 [[mixins]]
