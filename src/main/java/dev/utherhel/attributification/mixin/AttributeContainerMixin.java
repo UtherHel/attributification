@@ -37,38 +37,74 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private Map<Holder<Attribute>, AttributeInstance> attributes;
 
     /**
-     * Above zero while this map loads saved attributes or copies another map's: lookups then reach the real
-     * instances, and a redirected source resolves to none, so its saved record is skipped instead of
-     * overwriting the target's base value and modifiers.
+     * Above zero while this map loads saved attributes or copies another map's ({@link AttributeMapLoadMixin}):
+     * lookups then reach the real instances, and a redirected source resolves to none, so its saved record is
+     * skipped instead of overwriting the target's base value and modifiers.
      */
     @Unique
     private int attributification$suspended;
 
-    //? if >=1.21.6 {
-    /*@Inject(method = {"apply", "assignAllValues", "assignBaseValues", "assignPermanentModifiers"}, at = @At("HEAD"))
-    *///?} else if >=1.21.5 {
-    /*@Inject(method = {"load", "assignAllValues", "assignBaseValues", "assignPermanentModifiers"}, at = @At("HEAD"))
-    *///?} else if >=1.21 {
-    @Inject(method = {"load", "assignAllValues", "assignBaseValues"}, at = @At("HEAD"))
-    //?} else {
-    /*@Inject(method = {"load", "assignValues"}, at = @At("HEAD"))
-    *///?}
-    private void suspendRedirects(CallbackInfo ci) {
+    /**
+     * Where the outermost suspension was made, when it is resumed by a RETURN hook (no MixinExtras): an
+     * exception inside skips that hook, and a lookup that no longer finds the method on its stack ends it.
+     */
+    @Unique
+    private Thread attributification$suspendedBy;
+
+    @Unique
+    private String attributification$suspendedIn;
+
+    @Override
+    public void attributification$suspend(String method) {
         ModifierRedirect.clear();
-        attributification$suspended++;
+        if (attributification$suspended++ == 0) {
+            attributification$suspendedBy = Thread.currentThread();
+            attributification$suspendedIn = method;
+        }
     }
 
+    @Override
+    public void attributification$resume() {
+        ModifierRedirect.clear();
+        if (attributification$suspended >= 1 && --attributification$suspended == 0) {
+            attributification$endSuspension();
+        }
+    }
+
+    @Unique
+    private void attributification$endSuspension() {
+        attributification$suspended = 0;
+        attributification$suspendedBy = null;
+        attributification$suspendedIn = null;
+    }
+
+    @Unique
+    private boolean attributification$isSuspended() {
+        if (attributification$suspended == 0) return false;
+        String method = attributification$suspendedIn;
+        if (method == null || attributification$suspendedBy != Thread.currentThread()) return true;
+        if (AttributeRedirects.onStack(AttributeMap.class, method)) return true;
+        // The suspending method threw past its RETURN hook: it is over, so is the suspension
+        attributification$endSuspension();
+        return false;
+    }
+
+    /**
+     * A pending redirect is only for the operations on the instance right after the lookup. Collecting the
+     * instances to sync or save (ClientboundUpdateAttributesPacket reads their base values) or resetting a
+     * base value is not one of them, so they see target units.
+     */
     //? if >=1.21.6 {
-    /*@Inject(method = {"apply", "assignAllValues", "assignBaseValues", "assignPermanentModifiers"}, at = @At("RETURN"))
-    *///?} else if >=1.21.5 {
-    /*@Inject(method = {"load", "assignAllValues", "assignBaseValues", "assignPermanentModifiers"}, at = @At("RETURN"))
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "pack", "resetBaseValue"}, at = @At("HEAD"))
+    *///?} else if >=1.21.4 {
+    /*@Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save", "resetBaseValue"}, at = @At("HEAD"))
     *///?} else if >=1.21 {
-    @Inject(method = {"load", "assignAllValues", "assignBaseValues"}, at = @At("RETURN"))
+    @Inject(method = {"getAttributesToSync", "getAttributesToUpdate", "getSyncableAttributes", "save"}, at = @At("HEAD"))
     //?} else {
-    /*@Inject(method = {"load", "assignValues"}, at = @At("RETURN"))
+    /*@Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"))
     *///?}
-    private void resumeRedirects(CallbackInfo ci) {
-        if (attributification$suspended > 0) attributification$suspended--;
+    private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
     }
 
     /**
@@ -81,7 +117,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && pastTargets.length == 0) return;
-        if (attributification$suspended > 0) {
+        if (attributification$isSuspended()) {
             if (decision.redirects()) cir.setReturnValue(null);
             return;
         }
@@ -130,7 +166,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private void redirectHasAttribute(Holder<Attribute> attribute, CallbackInfoReturnable<Boolean> cir) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             if (((AttributeMap) (Object) this).hasAttribute(decision.<Holder<Attribute>>target())) {
                 cir.setReturnValue(true);
@@ -155,7 +191,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0) return;
+        if (!decision.redirects() || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
     }
@@ -175,7 +211,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0) return;
+        if (!decision.redirects() || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Holder<Attribute>>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
         if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
@@ -184,6 +220,9 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     /**
      * Inverse of the modifier conversion: an amount that was divided by the conversion equivalence
      * (ADD_VALUE, or ADD_VALUE turned into the configured multiply operation) is multiplied back.
+     * A multiply modifier that was added through the source as it was (only ADD_VALUE is converted) cannot
+     * be told from a converted one: both keep the id and the operation, and the saved copy is the same.
+     * It is multiplied back too.
      */
     @Unique
     private static double modifierAmountInSourceUnits(AttributeMappingEntry mapping, AttributeModifier modifier) {
@@ -238,7 +277,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange: return source value (no redirection)
         if (mapping == null || mapping.isOnlyVisualChange()) return;
-        if (attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
             String sourceId = decision.sourceId();
@@ -304,7 +343,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
         Holder<Attribute> target = decision.target();
         if (target == null || target == attribute) return;
-        if (attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
 
@@ -369,22 +408,66 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private Map<Attribute, AttributeInstance> attributes;
 
     /^*
-     * Above zero while this map loads saved attributes or copies another map's: lookups then reach the real
-     * instances, and a redirected source resolves to none, so its saved record is skipped instead of
-     * overwriting the target's base value and modifiers.
+     * Above zero while this map loads saved attributes or copies another map's ({@link AttributeMapLoadMixin}):
+     * lookups then reach the real instances, and a redirected source resolves to none, so its saved record is
+     * skipped instead of overwriting the target's base value and modifiers.
      ^/
     @Unique
     private int attributification$suspended;
 
-    @Inject(method = {"load", "assignValues"}, at = @At("HEAD"))
-    private void suspendRedirects(CallbackInfo ci) {
+    /^*
+     * Where the outermost suspension was made, when it is resumed by a RETURN hook (no MixinExtras): an
+     * exception inside skips that hook, and a lookup that no longer finds the method on its stack ends it.
+     ^/
+    @Unique
+    private Thread attributification$suspendedBy;
+
+    @Unique
+    private String attributification$suspendedIn;
+
+    @Override
+    public void attributification$suspend(String method) {
         ModifierRedirect.clear();
-        attributification$suspended++;
+        if (attributification$suspended++ == 0) {
+            attributification$suspendedBy = Thread.currentThread();
+            attributification$suspendedIn = method;
+        }
     }
 
-    @Inject(method = {"load", "assignValues"}, at = @At("RETURN"))
-    private void resumeRedirects(CallbackInfo ci) {
-        if (attributification$suspended > 0) attributification$suspended--;
+    @Override
+    public void attributification$resume() {
+        ModifierRedirect.clear();
+        if (attributification$suspended >= 1 && --attributification$suspended == 0) {
+            attributification$endSuspension();
+        }
+    }
+
+    @Unique
+    private void attributification$endSuspension() {
+        attributification$suspended = 0;
+        attributification$suspendedBy = null;
+        attributification$suspendedIn = null;
+    }
+
+    @Unique
+    private boolean attributification$isSuspended() {
+        if (attributification$suspended == 0) return false;
+        String method = attributification$suspendedIn;
+        if (method == null || attributification$suspendedBy != Thread.currentThread()) return true;
+        if (AttributeRedirects.onStack(AttributeMap.class, method)) return true;
+        // The suspending method threw past its RETURN hook: it is over, so is the suspension
+        attributification$endSuspension();
+        return false;
+    }
+
+    /^*
+     * A pending redirect is only for the operations on the instance right after the lookup. Collecting the
+     * instances to sync or save (the attribute update packet reads their base values) is not one of them,
+     * so they see target units.
+     ^/
+    @Inject(method = {"getDirtyAttributes", "getSyncableAttributes", "save"}, at = @At("HEAD"))
+    private void clearPendingBeforeRead(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
     }
 
     /^*
@@ -397,7 +480,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeRedirects.Decision decision = state.decision();
         Object[] pastTargets = state.pastTargets();
         if (!decision.redirects() && pastTargets.length == 0) return;
-        if (attributification$suspended > 0) {
+        if (attributification$isSuspended()) {
             if (decision.redirects()) cir.setReturnValue(null);
             return;
         }
@@ -446,7 +529,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     private void redirectHasAttribute(Attribute attribute, CallbackInfoReturnable<Boolean> cir) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (!decision.redirects() || attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             if (((AttributeMap) (Object) this).hasAttribute(decision.<Attribute>target())) {
                 cir.setReturnValue(true);
@@ -467,7 +550,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0) return;
+        if (!decision.redirects() || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         if (targetInstance != null && targetInstance.getModifier(id) != null) cir.setReturnValue(true);
     }
@@ -483,7 +566,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     ) {
         ModifierRedirect.clear();
         AttributeRedirects.Decision decision = AttributeRedirects.decision(attribute);
-        if (!decision.redirects() || attributification$suspended > 0) return;
+        if (!decision.redirects() || attributification$isSuspended()) return;
         AttributeInstance targetInstance = attributes.get(decision.<Attribute>target());
         AttributeModifier modifier = targetInstance != null ? targetInstance.getModifier(id) : null;
         if (modifier != null) cir.setReturnValue(modifierAmountInSourceUnits(decision.mapping(), modifier));
@@ -492,6 +575,9 @@ public class AttributeContainerMixin implements AttributeMapAccess {
     /^*
      * Inverse of the modifier conversion: an amount that was divided by the conversion equivalence
      * (ADDITION, or ADDITION turned into the configured multiply operation) is multiplied back.
+     * A multiply modifier that was added through the source as it was (only ADDITION is converted) cannot
+     * be told from a converted one: both keep the id and the operation, and the saved copy is the same.
+     * It is multiplied back too.
      ^/
     @Unique
     private static double modifierAmountInSourceUnits(AttributeMappingEntry mapping, AttributeModifier modifier) {
@@ -540,7 +626,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         AttributeMappingEntry mapping = decision.mapping();
         // onlyVisualChange: return source value (no redirection)
         if (mapping == null || mapping.isOnlyVisualChange()) return;
-        if (attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
             String sourceId = decision.sourceId();
@@ -606,7 +692,7 @@ public class AttributeContainerMixin implements AttributeMapAccess {
         if (mapping == null || mapping.isOnlyVisualChange() || mapping.isFullReplacement()) return;
         Attribute target = decision.target();
         if (target == null || target == attribute) return;
-        if (attributification$suspended > 0 || !AttributeRedirects.enter(attribute)) return;
+        if (attributification$isSuspended() || !AttributeRedirects.enter(attribute)) return;
         try {
             AttributeMap self = (AttributeMap) (Object) this;
 

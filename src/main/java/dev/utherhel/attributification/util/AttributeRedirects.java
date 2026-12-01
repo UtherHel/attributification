@@ -28,6 +28,8 @@ public final class AttributeRedirects {
     /** Attributes whose redirect is being resolved on this thread: a nested lookup of one of them is not redirected again. */
     private static final ThreadLocal<ArrayList<Object>> ENTERED = ThreadLocal.withInitial(() -> new ArrayList<>(4));
 
+    private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+
     private AttributeRedirects() {
     }
 
@@ -200,5 +202,19 @@ public final class AttributeRedirects {
                 return;
             }
         }
+    }
+
+    /** The runtime name of the innermost method of {@code owner} on this thread's stack, mixin handlers skipped. */
+    public static String innermostMethodOf(Class<?> owner) {
+        return WALKER.walk(frames -> frames
+            .filter(f -> f.getDeclaringClass() == owner && f.getMethodName().indexOf('$') < 0)
+            .map(StackWalker.StackFrame::getMethodName)
+            .findFirst()
+            .orElse(null));
+    }
+
+    /** Whether a method of {@code owner} with this runtime name is on this thread's stack. */
+    public static boolean onStack(Class<?> owner, String method) {
+        return WALKER.walk(frames -> frames.anyMatch(f -> f.getDeclaringClass() == owner && f.getMethodName().equals(method)));
     }
 }

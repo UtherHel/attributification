@@ -78,6 +78,28 @@ public abstract class EntityAttributeInstanceMixin {
         cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
     }
 
+    /**
+     * Saving, loading or copying this instance is not an operation of the source lookup: a pending redirect
+     * is dropped, so the saved base value and modifiers stay in target units.
+     */
+    //? if >=1.21.6 {
+    /*@Inject(method = "pack", at = @At("HEAD"))
+    *///?} else {
+    @Inject(method = "save", at = @At("HEAD"))
+    //?}
+    private void clearPendingBeforeSave(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
+    }
+
+    //? if >=1.21.6 {
+    /*@Inject(method = {"apply", "replaceFrom"}, at = @At("HEAD"))
+    *///?} else {
+    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"))
+    //?}
+    private void clearPendingBeforeLoad(CallbackInfo ci) {
+        ModifierRedirect.clear();
+    }
+
     @Inject(method = "calculateValue", at = @At("HEAD"))
     private void enterCalculation(CallbackInfoReturnable<Double> cir) {
         attributification$calculating++;
@@ -241,6 +263,20 @@ public abstract class EntityAttributeInstanceMixin {
         ModifierRedirect pending = ModifierRedirect.lookup((AttributeInstance) (Object) this);
         if (pending == null || pending.mapping() == null) return;
         cir.setReturnValue(AttributeRedirects.toSource(pending.mapping(), cir.getReturnValueD()));
+    }
+
+    /^*
+     * Saving, loading or copying this instance is not an operation of the source lookup: a pending redirect
+     * is dropped, so the saved base value and modifiers stay in target units.
+     ^/
+    @Inject(method = "save", at = @At("HEAD"))
+    private void clearPendingBeforeSave(CallbackInfoReturnable<?> cir) {
+        ModifierRedirect.clear();
+    }
+
+    @Inject(method = {"load", "replaceFrom"}, at = @At("HEAD"))
+    private void clearPendingBeforeLoad(CallbackInfo ci) {
+        ModifierRedirect.clear();
     }
 
     @Inject(method = "calculateValue", at = @At("HEAD"))
