@@ -82,6 +82,65 @@ public class ItemStackMixin {
     }
     //?}
 
+    //? if >=1.21 {
+    /**
+     * Enchantment modifiers: since 1.21 forEachModifier ends with EnchantmentHelper.forEachModifier(stack, slot,
+     * action), which gets the original action, not the one wrapped for ItemAttributeModifiers.forEach above
+     * (since 1.21.6 a BiConsumer bridging to the TriConsumer). Wrapped the same way, for the tooltip
+     * (EquipmentSlotGroup) and for equipment (EquipmentSlot).
+     */
+    @ModifyArg(
+        //? if >=1.21.6 {
+        /*method = "forEachModifier(Lnet/minecraft/world/entity/EquipmentSlotGroup;Lorg/apache/commons/lang3/function/TriConsumer;)V",
+        *///?} else {
+        method = "forEachModifier(Lnet/minecraft/world/entity/EquipmentSlotGroup;Ljava/util/function/BiConsumer;)V",
+        //?}
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/item/enchantment/EnchantmentHelper;forEachModifier(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/EquipmentSlotGroup;Ljava/util/function/BiConsumer;)V"
+        ),
+        //? if neoforge {
+        /*// A no-op on NeoForge (see wrapBiConsumer): do not fail if a NeoForge patch moves this call
+        require = 0,
+        *///?}
+        index = 2
+    )
+    private BiConsumer<
+        Holder<Attribute>,
+        AttributeModifier
+    > wrapEnchantmentConsumerForTooltip(
+        BiConsumer<
+            Holder<Attribute>,
+            AttributeModifier
+        > original
+    ) {
+        return wrapBiConsumer(original);
+    }
+
+    @ModifyArg(
+        method = "forEachModifier(Lnet/minecraft/world/entity/EquipmentSlot;Ljava/util/function/BiConsumer;)V",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/item/enchantment/EnchantmentHelper;forEachModifier(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/EquipmentSlot;Ljava/util/function/BiConsumer;)V"
+        ),
+        //? if neoforge {
+        /*require = 0,
+        *///?}
+        index = 2
+    )
+    private BiConsumer<
+        Holder<Attribute>,
+        AttributeModifier
+    > wrapEnchantmentConsumerForEquipment(
+        BiConsumer<
+            Holder<Attribute>,
+            AttributeModifier
+        > original
+    ) {
+        return wrapBiConsumer(original);
+    }
+    //?}
+
     /**
      * Same conversion for equipment: entities apply item modifiers through
      * applyAttributeModifiers(EquipmentSlot, ...), not the tooltip method above.
@@ -192,69 +251,35 @@ public class ItemStackMixin {
         > consumer
     ) {
         if (mapping.isOnlyVisualChange()) {
-            AttributificationLogger.info(
-                "[ItemStack] Visual change only: " +
-                    sourceId +
-                    " -> " +
-                    AttributeUtils.getAttributeId(targetAttr)
-            );
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info(
+                    "[ItemStack] Visual change only: " +
+                        sourceId +
+                        " -> " +
+                        AttributeUtils.getAttributeId(targetAttr)
+                );
+            }
             consumer.accept(targetAttr, modifier);
             return;
         }
 
-        AttributeModifier convertedModifier = convertModifier(
+        AttributeModifier convertedModifier = AttributeUtils.convertModifier(
             modifier,
             mapping
         );
-        AttributificationLogger.info(
-            "[ItemStack] Converted tooltip: " +
-                sourceId +
-                " -> " +
-                AttributeUtils.getAttributeId(targetAttr) +
-                ", value: " +
-                modifier.amount() +
-                " -> " +
-                convertedModifier.amount()
-        );
+        if (AttributificationLogger.isInfoEnabled()) {
+            AttributificationLogger.info(
+                "[ItemStack] Converted tooltip: " +
+                    sourceId +
+                    " -> " +
+                    AttributeUtils.getAttributeId(targetAttr) +
+                    ", value: " +
+                    modifier.amount() +
+                    " -> " +
+                    convertedModifier.amount()
+            );
+        }
         consumer.accept(targetAttr, convertedModifier);
-    }
-
-    /**
-     * Converts modifier for tooltip display
-     */
-    @Unique
-    private AttributeModifier convertModifier(
-        AttributeModifier modifier,
-        AttributeMappingEntry mapping
-    ) {
-        AttributeModifier.Operation op = modifier.operation();
-        double value = modifier.amount();
-
-        // Convert value (only for ADD_VALUE)
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            value = value / mapping.getConversionEquivalence();
-        }
-
-        // Convert operation
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            switch (mapping.getOperationConversionType()) {
-                case ADDITION_TO_MULTIPLY_BASE:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_BASE;
-                    break;
-                case ADDITION_TO_MULTIPLY_TOTAL:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL;
-                    break;
-                case DEFAULT:
-                default:
-                    break;
-            }
-        }
-
-        //? if >=1.21 {
-        return new AttributeModifier(modifier.id(), value, op);
-        //?} else {
-        /*return new AttributeModifier(modifier.id(), modifier.name(), value, op);
-        *///?}
     }
 }
 //?} else {
@@ -370,55 +395,19 @@ public class ItemStackMixin {
                              AttributeModifier modifier, AttributeMappingEntry mapping,
                              Multimap<Attribute, AttributeModifier> converted) {
         if (mapping.isOnlyVisualChange()) {
-            AttributificationLogger.info("[ItemStack] Visual change only: " + sourceId + " -> " + AttributeUtils.getAttributeId(targetAttr));
+            if (AttributificationLogger.isInfoEnabled()) {
+                AttributificationLogger.info("[ItemStack] Visual change only: " + sourceId + " -> " + AttributeUtils.getAttributeId(targetAttr));
+            }
             converted.put(targetAttr, modifier);
             return;
         }
         
-        AttributeModifier convertedModifier = convertModifier(modifier, mapping);
-        AttributificationLogger.info("[ItemStack] Converted tooltip: " + sourceId + " -> " + 
-            AttributeUtils.getAttributeId(targetAttr) + ", value: " + modifier.getAmount() + " -> " + convertedModifier.getAmount());
+        AttributeModifier convertedModifier = AttributeUtils.convertModifier(modifier, mapping);
+        if (AttributificationLogger.isInfoEnabled()) {
+            AttributificationLogger.info("[ItemStack] Converted tooltip: " + sourceId + " -> " +
+                AttributeUtils.getAttributeId(targetAttr) + ", value: " + modifier.getAmount() + " -> " + convertedModifier.getAmount());
+        }
         converted.put(targetAttr, convertedModifier);
-    }
-    
-    /^*
-     * Converts modifier for tooltip display
-     ^/
-    @Unique
-    private AttributeModifier convertModifier(AttributeModifier modifier, AttributeMappingEntry mapping) {
-        AttributeModifier.Operation op = modifier.getOperation();
-        double value = modifier.getAmount();
-        
-        // Convert value (only for ADDITION)
-        if (op == AttributeModifier.Operation.ADDITION) {
-            value = value / mapping.getConversionEquivalence();
-        }
-        
-        // Convert operation
-        if (op == AttributeModifier.Operation.ADDITION) {
-            switch (mapping.getOperationConversionType()) {
-                case ADDITION_TO_MULTIPLY_BASE:
-                    op = AttributeModifier.Operation.MULTIPLY_BASE;
-                    break;
-                case ADDITION_TO_MULTIPLY_TOTAL:
-                    op = AttributeModifier.Operation.MULTIPLY_TOTAL;
-                    break;
-                case DEFAULT:
-                default:
-                    break;
-            }
-        }
-        
-        return new AttributeModifier(
-            modifier.getId(),
-            //? if >=1.20.3 {
-            modifier.save().getString("Name"),
-            //?} else {
-            /^modifier.getName(),
-            ^///?}
-            value,
-            op
-        );
     }
 }
 *///?}

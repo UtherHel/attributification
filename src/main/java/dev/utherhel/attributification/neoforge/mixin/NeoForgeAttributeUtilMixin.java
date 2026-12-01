@@ -1,7 +1,8 @@
 package dev.utherhel.attributification.neoforge.mixin;
 
 //? if neoforge && >=1.21 {
-/*import com.google.common.collect.Multimap;
+/*import com.google.common.collect.LinkedListMultimap;
+import com.google.common.collect.Multimap;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import dev.kikugie.fletching_table.mixin.MixinEnvironment;
@@ -20,8 +21,6 @@ import net.neoforged.neoforge.common.util.AttributeUtil;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
@@ -33,6 +32,13 @@ import java.util.function.Consumer;
  * via the vanilla {@code ItemStack.applyAttributeModifier()} path in all cases.
  * Without this mixin, unified attributes would appear with the source name
  * and unconverted values in NeoForge tooltips.
+ * <p>
+ * The item's own modifiers usually arrive here already converted by
+ * {@code AttributificationNeoForgeEvents} (ItemAttributeModifierEvent, fired by
+ * {@code ItemStack.getAttributeModifiers()}); a converted target is not a source again, so nothing is
+ * converted twice. What this mixin still converts: enchantment modifiers
+ * ({@code EnchantmentHelper.forEachModifier}, which bypasses the event) and maps that other mods pass to
+ * {@code applyTextFor} themselves.
  ^/
 @Mixin(AttributeUtil.class)
 @MixinEnvironment(value = "neoforge", type = MixinEnvironment.Env.CLIENT)
@@ -43,6 +49,8 @@ public class NeoForgeAttributeUtilMixin {
 
     /^*
      * Wraps {@code applyTextFor} to convert source → target modifiers before tooltip rendering.
+     * The caller's map is never changed (it is public API and may be immutable): when something is
+     * converted, the original method gets a copy with the converted entries in the same order.
      ^/
     @WrapMethod(method = "applyTextFor")
     private static void wrapApplyTextFor(
@@ -60,94 +68,64 @@ public class NeoForgeAttributeUtilMixin {
         isProcessing.set(true);
         try {
             AttributeUnifier unifier = Attributifaction.getAttributeUnifier();
-            if (unifier == null) {
+            if (unifier == null || modifierMap.isEmpty()) {
                 original.call(stack, tooltip, modifierMap, ctx);
                 return;
             }
 
-            // Collect conversions: original entries that need to be removed + new entries to add
-            List<Map.Entry<Holder<Attribute>, AttributeModifier>> toRemove = new ArrayList<>();
-            List<Map.Entry<Holder<Attribute>, AttributeModifier>> toAdd = new ArrayList<>();
+            // Built lazily: most tooltips have nothing to convert, and those keep the caller's map
+            Multimap<Holder<Attribute>, AttributeModifier> converted = null;
+            int index = 0;
 
             for (Map.Entry<Holder<Attribute>, AttributeModifier> entry : modifierMap.entries()) {
                 Holder<Attribute> attribute = entry.getKey();
                 AttributeModifier modifier = entry.getValue();
+                Holder<Attribute> newAttribute = attribute;
+                AttributeModifier newModifier = modifier;
 
                 String sourceId = AttributeUtils.getAttributeId(attribute);
-                if (sourceId == null || !unifier.shouldUnify(sourceId)) continue;
+                AttributeMappingEntry mapping = sourceId != null && unifier.shouldUnify(sourceId)
+                    ? unifier.getMapping(sourceId) : null;
+                Holder<Attribute> targetAttr = mapping != null
+                    ? AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes()) : null;
 
-                AttributeMappingEntry mapping = unifier.getMapping(sourceId);
-                if (mapping == null) continue;
-
-                Holder<Attribute> targetAttr = AttributeUtils.getFirstAvailableAttribute(mapping.getTargetAttributes());
-                if (targetAttr == null) continue;
-
-                if (mapping.isOnlyVisualChange()) {
-                    // Show with target name but original value
-                    toRemove.add(entry);
-                    toAdd.add(Map.entry(targetAttr, modifier));
-                    AttributificationLogger.info("[NeoForgeTooltip] Visual change: " + sourceId + " -> " + AttributeUtils.getAttributeId(targetAttr));
-                    continue;
+                if (targetAttr != null) {
+                    newAttribute = targetAttr;
+                    if (mapping.isOnlyVisualChange()) {
+                        // Show with target name but original value
+                        if (AttributificationLogger.isInfoEnabled()) {
+                            AttributificationLogger.info("[NeoForgeTooltip] Visual change: " + sourceId + " -> " + AttributeUtils.getAttributeId(targetAttr));
+                        }
+                    } else {
+                        // Convert modifier value and operation
+                        newModifier = AttributeUtils.convertModifier(modifier, mapping);
+                        if (AttributificationLogger.isInfoEnabled()) {
+                            AttributificationLogger.info("[NeoForgeTooltip] Converted: " + sourceId + " -> " +
+                                AttributeUtils.getAttributeId(targetAttr) + ", value: " + modifier.amount() + " -> " + newModifier.amount());
+                        }
+                    }
                 }
 
-                // Convert modifier value and operation
-                AttributeModifier convertedModifier = convertModifier(modifier, mapping);
-                toRemove.add(entry);
-                toAdd.add(Map.entry(targetAttr, convertedModifier));
-                AttributificationLogger.info("[NeoForgeTooltip] Converted: " + sourceId + " -> " +
-                    AttributeUtils.getAttributeId(targetAttr) + ", value: " + modifier.amount() + " -> " + convertedModifier.amount());
+                if (converted == null && (newAttribute != attribute || newModifier != modifier)) {
+                    // First change: copy the entries before it unchanged
+                    converted = LinkedListMultimap.create(modifierMap.size());
+                    int copied = 0;
+                    for (Map.Entry<Holder<Attribute>, AttributeModifier> before : modifierMap.entries()) {
+                        if (copied++ >= index) break;
+                        converted.put(before.getKey(), before.getValue());
+                    }
+                }
+                if (converted != null) {
+                    converted.put(newAttribute, newModifier);
+                }
+                index++;
             }
 
-            // Apply removals
-            for (Map.Entry<Holder<Attribute>, AttributeModifier> entry : toRemove) {
-                modifierMap.remove(entry.getKey(), entry.getValue());
-            }
-
-            // Apply additions
-            for (Map.Entry<Holder<Attribute>, AttributeModifier> entry : toAdd) {
-                modifierMap.put(entry.getKey(), entry.getValue());
-            }
-
-            // Call original with the modified map
-            original.call(stack, tooltip, modifierMap, ctx);
+            // Call original with the converted copy, or the caller's map when nothing changed
+            original.call(stack, tooltip, converted != null ? converted : modifierMap, ctx);
         } finally {
             isProcessing.remove();
         }
-    }
-
-    /^*
-     * Converts a modifier value and operation according to mapping settings.
-     ^/
-    @Unique
-    private static AttributeModifier convertModifier(AttributeModifier modifier, AttributeMappingEntry mapping) {
-        AttributeModifier.Operation op = modifier.operation();
-        double value = modifier.amount();
-
-        // Convert value (only for ADD_VALUE)
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            value = value / mapping.getConversionEquivalence();
-        }
-
-        // Convert operation
-        if (op == AttributeModifier.Operation.ADD_VALUE) {
-            switch (mapping.getOperationConversionType()) {
-                case ADDITION_TO_MULTIPLY_BASE:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_BASE;
-                    break;
-                case ADDITION_TO_MULTIPLY_TOTAL:
-                    op = AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL;
-                    break;
-                case DEFAULT:
-                default:
-                    break;
-            }
-        }
-
-        return new AttributeModifier(
-            modifier.id(),
-            value,
-            op
-        );
     }
 }
 *///?}
